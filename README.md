@@ -1,26 +1,69 @@
-# WheelFFB for GTA 6 (`larp` / `ViceHook`)
+# WheelFFB (v2.7.0)
 
-Standalone DirectInput 8 steering wheel + physics-based Force Feedback `.asi` plugin for GTA 6 running on `larp` (`1.0.2.1` Xbox Series build).
+Universal DirectInput steering wheel, multi-device pedal/H-shifter, physics Force Feedback, realistic clutch/gearbox, dynamic camera (including First-Person cockpit DriveCam), and telemetry HUD mod (`WheelFFB.asi`) for GTA 6 (`1.0.2.1` on `vodka` / `larp`).
+
+---
 
 ## Features
-- **Auto-detects DirectInput Force Feedback wheels** (Logitech Driving Force GT, G25, G27, G29, G920, G923, etc.) + optional **secondary pedals/shifter** (e.g. G25 pedals & sequential shifter alongside a DFGT wheel).
-- **Live Physics-Based Force Feedback** (reads `CVehicle` velocity/yaw rate, `CWheel` lateral slip, suspension compression, ground/off-road/water/skid flags):
-  - Self-aligning torque & drift counter-steer
-  - Understeer grip drop-off & airborne weightlessness
-  - Front axle braking load transfer
-  - Asymmetric curb/pothole kicks & collision impact yanks
-  - Off-road, water, and tire-scrub vibrations
-- **Zero-deadzone `ioPad::SetLeftStick` hook** with high-speed steering compensation.
+
+### Universal Wheel, Pedal & Shifter Support
+- **Any DirectInput (DI8) Force Feedback Wheel**: Automatically detects `DIDC_FORCEFEEDBACK` wheels (`Logitech` DFGT / G25 / G27 / G29 / G920 / G923 / G Pro, `Thrustmaster` T150 / T248 / T300 / T500 / T818 / TMX / T-GT / TS-PC / TS-XW, `Fanatec` CSL / ClubSport / Podium, `Moza`, `Simagic`, `Simucube`, `Cammus`, `Asetek`, `VRS`, `AccuForce`, `OpenFFBoard`, `PXN`, etc.).
+- **Up to 8 Simultaneous USB Devices**: Mix and match any wheel base, standalone pedals, USB H-shifter, and handbrake (`128` buttons & `8` axes per device).
+- **Interactive Binding + 6-Speed H-Shifter Wizard**: Bind any axis/button or run the step-by-step `R -> 1..6` Shifter Wizard in `F8 -> Device Bindings`.
+- **Hardware Shift LEDs**: Native Windows HID driver for Logitech `G27`, `G29`, `G923`, and `G Pro` physical RPM shift LEDs (flashes at redline).
+
+### Physics-Based Force Feedback
+- **Progressive Steering-Rack & Drift Counter-Steer**: Speed-weighted self-centering, front-axle lateral slip & load transfer (including trail-braking front bite), understeer washout lightening, and smooth slip-angle counter-steer during drifts.
+- **FFB Soft-Clip Guard & Auto-FFB Clipping Tuner**: Optional `tanh` compression above `80%` torque plus automatic gain tuning to maximize detail without flat-top clipping.
+- **Hardware Tire Scrub Damper**: Heavy dry-steering resistance at standstill (`0–3.5 m/s`) that frees up while rolling and stiffens gently at highway speed.
+- **Clean Mechanical & Surface Feedback**:
+  - Soft-lock endstop spring when `Wheel Range (HW) > Steer Lock (Game)`
+  - Hard-braking ABS / front-lockup pulse
+  - Gear-grind clunk, pre-stall lugging shudder, and starter crank pulse
+  - Dirt / gravel / water surface texture (smooth asphalt stays calm)
+- **FFB Polarity Toggle & 4 Presets**: `Real Sim`, `Balanced`, `Light`, and `Direct Drive` (`0%` Min Force).
+- **High-Speed Understeer Unlock**: Bypasses GTA's high-speed steering curve & boosts high-speed turn-in authority cleanly.
+
+### Realistic Gearbox, Clutch & Pedals
+- **3 Transmission Modes**: `Automatic`, `Sequential` (paddles), and `H-Shifter` (`R` + `1..6`).
+- **Assetto-Style Realistic Clutch & True Engine Stall**:
+  - Progressive clutch bite point (`DRIVE_CLUTCH`), clutch-bite creep in 1st/2nd/R, and gear grinding when shifting without clutch.
+  - **True Engine Shutoff on Stall**: Calls `SetVehicleEngineOnInternal` so the engine actually dies (`0 RPM`, audio stops) until restarted by pressing the clutch / shifting to Neutral (or pressing your bound Starter button) with realistic starter cranking.
+- **250 Hz Delta-Sigma Pedals & Realistic Reverse**: Continuous delta-sigma modulation with adjustable `Pedal Deadzone` (`0–15%`) and `Clutch Bite Point` (`40–92%`). In Reverse gear, Gas drives backwards and Brake stops the car.
+- **Fun & Assists**:
+  - **2-Step Launch Control** (`2500–6500 RPM`)
+  - **Auto-Blip Downshift** (130 ms rev-match blip)
+  - **Ignition-Cut Upshift** (75 ms race-gearbox throttle cut)
+  - **Drift Counter-Steer Boost** (`0–100%`)
+  - **Cruise Control** & **City Speed Limiter** (`30–220 km/h`)
+  - Bindable **Horn (`E`)**, **Headlights (`H`)**, **Starter**, and **Cruise** buttons.
+
+### Camera Modes & Live HUD
+- **4 Camera Modes**:
+  - `Off (Game)`
+  - `Chase Follow`
+  - `Drift + Apex`
+  - `First Person` (dynamic cockpit DriveCam with look-ahead, drift slip yaw, G-force roll/surge, dynamic speed FOV, and `Seat Fore/Aft`, `Seat Height`, and `Dynamic FOV` sliders)
+- **GTA-Style `F8` Menu**: Compact double-buffered side panel (`Up/Down` navigate, `Left/Right` adjust, `Enter` select, `Backspace/Esc` back, `Del` clear binding) with `WH_KEYBOARD_LL` game-key locking while open.
+- **Bottom-Right Sim HUD**: Gear indicator, `KM/H` / `MPH` speedometer, segmented RPM bar with shift-light flash (`>= 88%`), `CRU`/`LIM` status, **Pedal & FFB clipping bars**, **4-corner Tire Grip/Slip indicators**, and live **G-Force ball**.
+
+---
 
 ## Installation
-1. Copy `WheelFFB.asi` and `WheelFFB.ini` into your `larp_bin\mods\` folder.
-2. Launch `larp` with mods enabled (`LARP_NO_MODS` not set).
 
-## Configuration (`WheelFFB.ini`)
-- `lock_angle=900` (`90`–`900` degrees)
-- `anti_deadzone=0.15` (`0.0`–`0.45`)
-- `ffb_gain=1.0` (`0.0`–`1.0`)
-- `spring=0.90` (`0.0`–`1.5`, physics SAT strength)
-- `damper=0.28` (`0.0`–`1.0`, mechanical rack damping)
-- `pedals_as_keys=1` (`1` = sends `W`/`S`/`Space` for gas/brake/handbrake on stock `larp.exe`; set `0` if using `x360ce`/`vJoy`)
-- `log=0` (`1` = writes `WheelFFB.log` next to `WheelFFB.asi`)
+1. Download **`WheelFFB-v2.7.0.zip`** from Releases.
+2. Extract **`WheelFFB.asi`** and **`WheelFFB.ini`** into your runner's `mods\` folder (e.g. `vodka_bin\mods\`).
+3. Ensure `LARP_NO_MODS=0` (and `LARP_VEHICLE_AUTO_CENTER=auto` for Chase/Drift Apex camera) in your launcher `.cmd`.
+4. Press **`F8`** in-game to open the settings menu, bind your wheel/pedals/shifter, and click **Save Config (WheelFFB.ini)**.
+
+---
+
+## Building from Source
+
+Requires Rust (`edition = "2024"`, MSVC target on Windows):
+
+```sh
+cargo build --release
+```
+
+Output DLL is at `target/release/WheelFFB.dll` — rename to `WheelFFB.asi`.
