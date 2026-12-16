@@ -1,0 +1,493 @@
+//! Configuration, bindings, and `WheelFFB.ini` persistence.
+
+use std::path::PathBuf;
+use std::sync::{Mutex, OnceLock};
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum CameraFollowMode {
+    Off = 0,
+    Chase = 1,
+    DriftApex = 2,
+    FirstPerson = 3,
+}
+
+impl CameraFollowMode {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Off => "Off (Game)",
+            Self::Chase => "Chase Follow",
+            Self::DriftApex => "Drift + Apex",
+            Self::FirstPerson => "First Person",
+        }
+    }
+
+    pub fn from_str(s: &str) -> Self {
+        match s.trim().to_ascii_lowercase().as_str() {
+            "0" | "off" | "game" => Self::Off,
+            "2" | "drift" | "apex" | "drift+apex" | "driftapex" => Self::DriftApex,
+            "3" | "fp" | "first" | "firstperson" | "first person" => Self::FirstPerson,
+            _ => Self::Chase,
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum TransmissionMode {
+    Automatic = 0,
+    Sequential = 1,
+    HShifter = 2,
+}
+
+impl TransmissionMode {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Automatic => "Automatic",
+            Self::Sequential => "Sequential",
+            Self::HShifter => "H-Shifter",
+        }
+    }
+
+    pub fn from_str(s: &str) -> Self {
+        match s.trim().to_ascii_lowercase().as_str() {
+            "sequential" | "seq" | "1" => Self::Sequential,
+            "hshifter" | "h-shifter" | "h" | "2" => Self::HShifter,
+            _ => Self::Automatic,
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum AxisId {
+    X = 0,
+    Y = 1,
+    Z = 2,
+    Rx = 3,
+    Ry = 4,
+    Rz = 5,
+    Slider0 = 6,
+    Slider1 = 7,
+}
+
+impl AxisId {
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::X => "X",
+            Self::Y => "Y",
+            Self::Z => "Z",
+            Self::Rx => "Rx",
+            Self::Ry => "Ry",
+            Self::Rz => "Rz",
+            Self::Slider0 => "Slider0",
+            Self::Slider1 => "Slider1",
+        }
+    }
+
+    pub fn from_str(s: &str) -> Option<Self> {
+        Some(match s.trim().to_ascii_lowercase().as_str() {
+            "x" => Self::X,
+            "y" => Self::Y,
+            "z" => Self::Z,
+            "rx" => Self::Rx,
+            "ry" => Self::Ry,
+            "rz" => Self::Rz,
+            "slider0" => Self::Slider0,
+            "slider1" => Self::Slider1,
+            _ => return None,
+        })
+    }
+
+    pub const ALL: [Self; 8] = [
+        Self::X,
+        Self::Y,
+        Self::Z,
+        Self::Rx,
+        Self::Ry,
+        Self::Rz,
+        Self::Slider0,
+        Self::Slider1,
+    ];
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct AxisBind {
+    pub dev: usize,
+    pub axis: AxisId,
+    pub invert: bool,
+}
+
+impl AxisBind {
+    pub fn fmt_ini(self) -> String {
+        format!("{}:{}:{}", self.dev, self.axis.name(), if self.invert { 1 } else { 0 })
+    }
+
+    pub fn parse_ini(s: &str) -> Option<Self> {
+        let mut parts = s.trim().split(':');
+        let dev = parts.next()?.parse::<usize>().ok()?;
+        let axis = AxisId::from_str(parts.next()?)?;
+        let invert = parts.next().is_some_and(|v| v == "1" || v == "true");
+        Some(Self { dev, axis, invert })
+    }
+
+    pub fn label(self) -> String {
+        format!("Dev{} {} {}", self.dev, self.axis.name(), if self.invert { "(Inv)" } else { "" })
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct ButtonBind {
+    pub dev: usize,
+    pub btn: usize,
+}
+
+impl ButtonBind {
+    pub fn fmt_ini(self) -> String {
+        format!("{}:{}", self.dev, self.btn)
+    }
+
+    pub fn parse_ini(s: &str) -> Option<Self> {
+        let (d, b) = s.trim().split_once(':')?;
+        Some(Self {
+            dev: d.parse::<usize>().ok()?,
+            btn: b.parse::<usize>().ok()?,
+        })
+    }
+
+    pub fn label(self) -> String {
+        format!("Dev{} Btn {}", self.dev, self.btn + 1)
+    }
+}
+
+#[derive(Clone)]
+pub struct Config {
+    pub enabled: bool,
+    pub hw_angle: f32,
+    pub lock_angle: f32,
+    pub anti_deadzone: f32,
+    pub min_force: f32,
+    pub ffb_gain: f32,
+    pub sat_gain: f32,
+    pub road_gain: f32,
+    pub vibe_gain: f32,
+    pub damper: f32,
+    pub ffb_invert: bool,
+    pub ffb_soft_clip: bool,
+    pub auto_ffb: bool,
+    pub pedal_deadzone: f32,
+    pub clutch_bite: f32,
+    pub drift_assist: f32,
+    pub launch_rpm: f32,
+    pub auto_blip: bool,
+    pub ign_cut_shift: bool,
+    pub rack_weight: f32,
+    pub dry_steer_scrub: bool,
+    pub speed_limiter_kmh: f32,
+    pub transmission: TransmissionMode,
+    pub realistic_clutch: bool,
+    pub clutch_realism: f32,
+    pub pedals_as_keys: bool,
+    pub cam_mode: CameraFollowMode,
+    pub cam_follow: f32,
+    pub cam_apex: f32,
+    pub fp_seat_y: f32,
+    pub fp_seat_z: f32,
+    pub fp_fov_boost: f32,
+    pub hud_enabled: bool,
+    pub hud_mph: bool,
+    pub hud_telemetry: bool,
+    pub log: bool,
+    // Axis bindings (None = auto-detect)
+    pub bind_steer: Option<AxisBind>,
+    pub bind_gas: Option<AxisBind>,
+    pub bind_brake: Option<AxisBind>,
+    pub bind_clutch: Option<AxisBind>,
+    // Button bindings
+    pub bind_shift_up: Option<ButtonBind>,
+    pub bind_shift_down: Option<ButtonBind>,
+    pub bind_handbrake: Option<ButtonBind>,
+    pub bind_clutch_btn: Option<ButtonBind>,
+    pub bind_starter: Option<ButtonBind>,
+    pub bind_horn: Option<ButtonBind>,
+    pub bind_lights: Option<ButtonBind>,
+    pub bind_cruise: Option<ButtonBind>,
+    // H-shifter gears 1..=6 and reverse (index 0 = R, 1..=6 = 1st..6th)
+    pub bind_gears: [Option<ButtonBind>; 7],
+}
+
+impl Default for Config {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            hw_angle: 900.0,
+            lock_angle: 900.0,
+            anti_deadzone: 0.15,
+            min_force: 0.06,
+            ffb_gain: 1.0,
+            sat_gain: 1.0,
+            road_gain: 0.0,
+            vibe_gain: 0.0,
+            damper: 0.25,
+            ffb_invert: false,
+            ffb_soft_clip: true,
+            auto_ffb: false,
+            pedal_deadzone: 0.03,
+            clutch_bite: 0.78,
+            drift_assist: 0.0,
+            launch_rpm: 0.0,
+            auto_blip: false,
+            ign_cut_shift: true,
+            rack_weight: 1.0,
+            dry_steer_scrub: true,
+            speed_limiter_kmh: 0.0,
+            transmission: TransmissionMode::Automatic,
+            realistic_clutch: true,
+            clutch_realism: 0.70,
+            pedals_as_keys: true,
+            cam_mode: CameraFollowMode::Chase,
+            cam_follow: 1.0,
+            cam_apex: 22.0,
+            fp_seat_y: 0.0,
+            fp_seat_z: 0.0,
+            fp_fov_boost: 0.15,
+            hud_enabled: true,
+            hud_mph: false,
+            hud_telemetry: true,
+            log: false,
+            bind_steer: None,
+            bind_gas: None,
+            bind_brake: None,
+            bind_clutch: None,
+            bind_shift_up: None,
+            bind_shift_down: None,
+            bind_handbrake: None,
+            bind_clutch_btn: None,
+            bind_starter: None,
+            bind_horn: None,
+            bind_lights: None,
+            bind_cruise: None,
+            bind_gears: [None; 7],
+        }
+    }
+}
+
+pub static INI_DIR: OnceLock<PathBuf> = OnceLock::new();
+pub static LIVE_CONFIG: Mutex<Option<Config>> = Mutex::new(None);
+
+pub fn get_config() -> Config {
+    LIVE_CONFIG
+        .lock()
+        .ok()
+        .and_then(|g| g.clone())
+        .unwrap_or_default()
+}
+
+pub fn update_config(f: impl FnOnce(&mut Config)) {
+    if let Ok(mut g) = LIVE_CONFIG.lock() {
+        let cfg = g.get_or_insert_with(Config::default);
+        f(cfg);
+    }
+}
+
+pub fn load_from_dir(dir: PathBuf) -> Config {
+    let _ = INI_DIR.set(dir.clone());
+    let ini_path = dir.join("WheelFFB.ini");
+    let mut cfg = Config::default();
+
+    if let Ok(text) = std::fs::read_to_string(&ini_path) {
+        for raw in text.lines() {
+            let line = raw.split([';', '#']).next().unwrap_or("").trim();
+            let Some((k, v)) = line.split_once('=') else { continue };
+            let k = k.trim().to_ascii_lowercase();
+            let v = v.trim();
+            match k.as_str() {
+                "enabled" => cfg.enabled = matches!(v, "1" | "true" | "on"),
+                "hw_angle" => if let Ok(n) = v.parse::<f32>() { cfg.hw_angle = n.clamp(180.0, 1440.0); },
+                "lock_angle" => if let Ok(n) = v.parse::<f32>() { cfg.lock_angle = n.clamp(180.0, 1080.0); },
+                "anti_deadzone" => if let Ok(n) = v.parse::<f32>() { cfg.anti_deadzone = n.clamp(0.0, 0.45); },
+                "min_force" => if let Ok(n) = v.parse::<f32>() { cfg.min_force = n.clamp(0.0, 0.25); },
+                "ffb_gain" => if let Ok(n) = v.parse::<f32>() { cfg.ffb_gain = n.clamp(0.0, 1.0); },
+                "sat_gain" | "spring" => if let Ok(n) = v.parse::<f32>() { cfg.sat_gain = n.clamp(0.0, 1.5); },
+                "road_gain" => if let Ok(n) = v.parse::<f32>() { cfg.road_gain = n.clamp(0.0, 2.0); },
+                "vibe_gain" => if let Ok(n) = v.parse::<f32>() { cfg.vibe_gain = n.clamp(0.0, 1.5); },
+                "damper" => if let Ok(n) = v.parse::<f32>() { cfg.damper = n.clamp(0.0, 1.0); },
+                "ffb_invert" => cfg.ffb_invert = matches!(v, "1" | "true" | "on"),
+                "ffb_soft_clip" => cfg.ffb_soft_clip = matches!(v, "1" | "true" | "on"),
+                "auto_ffb" => cfg.auto_ffb = matches!(v, "1" | "true" | "on"),
+                "pedal_deadzone" => if let Ok(n) = v.parse::<f32>() { cfg.pedal_deadzone = n.clamp(0.0, 0.15); },
+                "clutch_bite" => if let Ok(n) = v.parse::<f32>() { cfg.clutch_bite = n.clamp(0.40, 0.92); },
+                "drift_assist" => if let Ok(n) = v.parse::<f32>() { cfg.drift_assist = n.clamp(0.0, 1.0); },
+                "launch_rpm" => if let Ok(n) = v.parse::<f32>() { cfg.launch_rpm = n.clamp(0.0, 7000.0); },
+                "auto_blip" => cfg.auto_blip = matches!(v, "1" | "true" | "on"),
+                "ign_cut_shift" => cfg.ign_cut_shift = matches!(v, "1" | "true" | "on"),
+                "rack_weight" => if let Ok(n) = v.parse::<f32>() { cfg.rack_weight = n.clamp(0.50, 1.50); },
+                "dry_steer_scrub" => cfg.dry_steer_scrub = matches!(v, "1" | "true" | "on"),
+                "speed_limiter_kmh" => if let Ok(n) = v.parse::<f32>() { cfg.speed_limiter_kmh = n.clamp(0.0, 220.0); },
+                "transmission" => cfg.transmission = TransmissionMode::from_str(v),
+                "realistic_clutch" => cfg.realistic_clutch = matches!(v, "1" | "true" | "on"),
+                "clutch_realism" => if let Ok(n) = v.parse::<f32>() { cfg.clutch_realism = n.clamp(0.0, 1.0); },
+                "pedals_as_keys" => cfg.pedals_as_keys = matches!(v, "1" | "true" | "on"),
+                "cam_mode" => cfg.cam_mode = CameraFollowMode::from_str(v),
+                "cam_follow" => if let Ok(n) = v.parse::<f32>() { cfg.cam_follow = n.clamp(0.2, 2.0); },
+                "cam_apex" => if let Ok(n) = v.parse::<f32>() { cfg.cam_apex = n.clamp(0.0, 40.0); },
+                "fp_seat_y" => if let Ok(n) = v.parse::<f32>() { cfg.fp_seat_y = n.clamp(-0.20, 0.20); },
+                "fp_seat_z" => if let Ok(n) = v.parse::<f32>() { cfg.fp_seat_z = n.clamp(-0.15, 0.15); },
+                "fp_fov_boost" => if let Ok(n) = v.parse::<f32>() { cfg.fp_fov_boost = n.clamp(0.0, 0.30); },
+                "hud_enabled" => cfg.hud_enabled = matches!(v, "1" | "true" | "on"),
+                "hud_mph" => cfg.hud_mph = matches!(v, "1" | "true" | "on" | "mph"),
+                "hud_telemetry" => cfg.hud_telemetry = matches!(v, "1" | "true" | "on"),
+                "log" => cfg.log = matches!(v, "1" | "true" | "on"),
+                "bind_steer" => cfg.bind_steer = AxisBind::parse_ini(v),
+                "bind_gas" => cfg.bind_gas = AxisBind::parse_ini(v),
+                "bind_brake" => cfg.bind_brake = AxisBind::parse_ini(v),
+                "bind_clutch" => cfg.bind_clutch = AxisBind::parse_ini(v),
+                "bind_shift_up" => cfg.bind_shift_up = ButtonBind::parse_ini(v),
+                "bind_shift_down" => cfg.bind_shift_down = ButtonBind::parse_ini(v),
+                "bind_handbrake" => cfg.bind_handbrake = ButtonBind::parse_ini(v),
+                "bind_clutch_btn" => cfg.bind_clutch_btn = ButtonBind::parse_ini(v),
+                "bind_starter" => cfg.bind_starter = ButtonBind::parse_ini(v),
+                "bind_horn" => cfg.bind_horn = ButtonBind::parse_ini(v),
+                "bind_lights" => cfg.bind_lights = ButtonBind::parse_ini(v),
+                "bind_cruise" => cfg.bind_cruise = ButtonBind::parse_ini(v),
+                "bind_gear_r" => cfg.bind_gears[0] = ButtonBind::parse_ini(v),
+                "bind_gear_1" => cfg.bind_gears[1] = ButtonBind::parse_ini(v),
+                "bind_gear_2" => cfg.bind_gears[2] = ButtonBind::parse_ini(v),
+                "bind_gear_3" => cfg.bind_gears[3] = ButtonBind::parse_ini(v),
+                "bind_gear_4" => cfg.bind_gears[4] = ButtonBind::parse_ini(v),
+                "bind_gear_5" => cfg.bind_gears[5] = ButtonBind::parse_ini(v),
+                "bind_gear_6" => cfg.bind_gears[6] = ButtonBind::parse_ini(v),
+                _ => {}
+            }
+        }
+    } else {
+        save_config(&cfg);
+    }
+
+    if let Ok(mut g) = LIVE_CONFIG.lock() {
+        *g = Some(cfg.clone());
+    }
+    cfg
+}
+
+pub fn save_config(cfg: &Config) {
+    let path = INI_DIR
+        .get()
+        .map(|d| d.join("WheelFFB.ini"))
+        .unwrap_or_else(|| PathBuf::from("WheelFFB.ini"));
+
+    let fmt_ax = |b: Option<AxisBind>| b.map_or_else(|| "auto".to_owned(), |x| x.fmt_ini());
+    let fmt_btn = |b: Option<ButtonBind>| b.map_or_else(|| "auto".to_owned(), |x| x.fmt_ini());
+
+    let text = format!(
+        "[WheelFFB]\n\
+         enabled={}\n\
+         hw_angle={:.0}\n\
+         lock_angle={:.0}\n\
+         anti_deadzone={:.2}\n\
+         min_force={:.2}\n\
+         ffb_gain={:.2}\n\
+         sat_gain={:.2}\n\
+         road_gain={:.2}\n\
+         vibe_gain={:.2}\n\
+         damper={:.2}\n\
+         ffb_invert={}\n\
+         ffb_soft_clip={}\n\
+         auto_ffb={}\n\
+         pedal_deadzone={:.2}\n\
+         clutch_bite={:.2}\n\
+         drift_assist={:.2}\n\
+         launch_rpm={:.0}\n\
+         auto_blip={}\n\
+         ign_cut_shift={}\n\
+         rack_weight={:.2}\n\
+         dry_steer_scrub={}\n\
+         speed_limiter_kmh={:.0}\n\
+         transmission={}\n\
+         realistic_clutch={}\n\
+         clutch_realism={:.2}\n\
+         pedals_as_keys={}\n\
+         cam_mode={}\n\
+         cam_follow={:.2}\n\
+         cam_apex={:.0}\n\
+         fp_seat_y={:.2}\n\
+         fp_seat_z={:.2}\n\
+         fp_fov_boost={:.2}\n\
+         hud_enabled={}\n\
+         hud_mph={}\n\
+         hud_telemetry={}\n\
+         log={}\n\
+         bind_steer={}\n\
+         bind_gas={}\n\
+         bind_brake={}\n\
+         bind_clutch={}\n\
+         bind_shift_up={}\n\
+         bind_shift_down={}\n\
+         bind_handbrake={}\n\
+         bind_clutch_btn={}\n\
+         bind_starter={}\n\
+         bind_horn={}\n\
+         bind_lights={}\n\
+         bind_cruise={}\n\
+         bind_gear_r={}\n\
+         bind_gear_1={}\n\
+         bind_gear_2={}\n\
+         bind_gear_3={}\n\
+         bind_gear_4={}\n\
+         bind_gear_5={}\n\
+         bind_gear_6={}\n",
+        u8::from(cfg.enabled),
+        cfg.hw_angle,
+        cfg.lock_angle,
+        cfg.anti_deadzone,
+        cfg.min_force,
+        cfg.ffb_gain,
+        cfg.sat_gain,
+        cfg.road_gain,
+        cfg.vibe_gain,
+        cfg.damper,
+        u8::from(cfg.ffb_invert),
+        u8::from(cfg.ffb_soft_clip),
+        u8::from(cfg.auto_ffb),
+        cfg.pedal_deadzone,
+        cfg.clutch_bite,
+        cfg.drift_assist,
+        cfg.launch_rpm,
+        u8::from(cfg.auto_blip),
+        u8::from(cfg.ign_cut_shift),
+        cfg.rack_weight,
+        u8::from(cfg.dry_steer_scrub),
+        cfg.speed_limiter_kmh,
+        cfg.transmission.label(),
+        u8::from(cfg.realistic_clutch),
+        cfg.clutch_realism,
+        u8::from(cfg.pedals_as_keys),
+        cfg.cam_mode as i32,
+        cfg.cam_follow,
+        cfg.cam_apex,
+        cfg.fp_seat_y,
+        cfg.fp_seat_z,
+        cfg.fp_fov_boost,
+        u8::from(cfg.hud_enabled),
+        u8::from(cfg.hud_mph),
+        u8::from(cfg.hud_telemetry),
+        u8::from(cfg.log),
+        fmt_ax(cfg.bind_steer),
+        fmt_ax(cfg.bind_gas),
+        fmt_ax(cfg.bind_brake),
+        fmt_ax(cfg.bind_clutch),
+        fmt_btn(cfg.bind_shift_up),
+        fmt_btn(cfg.bind_shift_down),
+        fmt_btn(cfg.bind_handbrake),
+        fmt_btn(cfg.bind_clutch_btn),
+        fmt_btn(cfg.bind_starter),
+        fmt_btn(cfg.bind_horn),
+        fmt_btn(cfg.bind_lights),
+        fmt_btn(cfg.bind_cruise),
+        fmt_btn(cfg.bind_gears[0]),
+        fmt_btn(cfg.bind_gears[1]),
+        fmt_btn(cfg.bind_gears[2]),
+        fmt_btn(cfg.bind_gears[3]),
+        fmt_btn(cfg.bind_gears[4]),
+        fmt_btn(cfg.bind_gears[5]),
+        fmt_btn(cfg.bind_gears[6]),
+    );
+    let _ = std::fs::write(path, text);
+}
