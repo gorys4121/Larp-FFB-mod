@@ -9,8 +9,8 @@ use std::time::Instant;
 
 use windows::Win32::System::Diagnostics::Debug::FlushInstructionCache;
 use windows::Win32::System::Memory::{
-    MEM_COMMIT, MEM_RESERVE, PAGE_EXECUTE_READ, PAGE_EXECUTE_READWRITE, PAGE_READWRITE,
-    VirtualAlloc, VirtualProtect,
+    MEM_COMMIT, MEM_FREE, MEM_RESERVE, MEMORY_BASIC_INFORMATION, PAGE_EXECUTE_READ,
+    PAGE_EXECUTE_READWRITE, PAGE_READWRITE, VirtualAlloc, VirtualProtect, VirtualQuery,
 };
 use windows::Win32::System::Threading::GetCurrentProcess;
 use windows::Win32::UI::Input::KeyboardAndMouse::GetAsyncKeyState;
@@ -29,7 +29,7 @@ const PROLOGUE_LEN: usize = 14;
 const CAM_FINALIZE_CALL_SITE: usize = 0x0420_c5a1;
 const CAM_FINALIZE_CALL_TARGET: usize = 0x00fb_cf70;
 const CAM_FINALIZE_CALL_BYTES: [u8; 5] = [0xe8, 0xca, 0x09, 0xdb, 0xfc];
-const GET_VIEW_STATE_FN: usize = 0x0504_7900;
+const GET_VIEW_STATE_FN: usize = 0x0507_3c20;
 const VIEW_STATE_MODE_AT: usize = 0x98;
 const FIRST_PERSON_MODE: u32 = 2;
 
@@ -64,6 +64,7 @@ static FP_SURGE_OFF_BITS: AtomicU32 = AtomicU32::new(0);
 static FP_SWAY_OFF_BITS: AtomicU32 = AtomicU32::new(0);
 static FP_FOV_BITS: AtomicU32 = AtomicU32::new(0x3f80_0000); // 1.0
 static FP_WAS_MODE: AtomicBool = AtomicBool::new(false);
+static FP_SAVED_MODE: AtomicU32 = AtomicU32::new(1);
 
 static STEER_SMOOTH_BITS: AtomicU32 = AtomicU32::new(0);
 static HAS_SMOOTH_H: AtomicBool = AtomicBool::new(false);
@@ -132,14 +133,53 @@ pub fn is_hooked() -> bool {
     HOOKED.load(Relaxed) || FP_HOOKED.load(Relaxed)
 }
 
+pub fn notify_user_orbit() {
+    USER_ORBIT_UNTIL_MS.store(now_ms() + 800, Relaxed);
+    HAS_SMOOTH_H.store(false, Relaxed);
+}
+
+fn enforce_first_person(want_fp: bool) {
+    let base = TITLE_BASE.load(Relaxed);
+    if base == 0 {
+        return;
+    }
+    unsafe {
+        let get_vs: extern "C" fn() -> *mut u8 = std::mem::transmute(base + GET_VIEW_STATE_FN);
+        let vs = get_vs();
+        if !ptr_ok(vs as usize) {
+            return;
+        }
+        let mode_p = vs.add(VIEW_STATE_MODE_AT).cast::<u32>();
+        let cur = mode_p.read_unaligned();
+        if want_fp {
+            if cur != FIRST_PERSON_MODE {
+                if !FP_WAS_MODE.swap(true, Relaxed) {
+                    FP_SAVED_MODE.store(cur, Relaxed);
+                }
+                mode_p.write_unaligned(FIRST_PERSON_MODE);
+            } else {
+                FP_WAS_MODE.store(true, Relaxed);
+            }
+        } else if FP_WAS_MODE.swap(false, Relaxed) && cur == FIRST_PERSON_MODE {
+            mode_p.write_unaligned(FP_SAVED_MODE.load(Relaxed));
+        }
+    }
+}
+
 unsafe extern "C" fn hook_cam_update(ac: *mut u8, flag: u64) {
     let orig: unsafe extern "C" fn(*mut u8, u64) = unsafe { std::mem::transmute(ORIG_CAM_UPDATE) };
     unsafe { orig(ac, flag) };
 
     let cfg = get_config();
-    if matches!(cfg.cam_mode, CameraFollowMode::Off | CameraFollowMode::FirstPerson)
-        || !VEH_VALID.load(Relaxed)
-    {
+    let valid = VEH_VALID.load(Relaxed);
+    if cfg.cam_mode == CameraFollowMode::FirstPerson && valid {
+        enforce_first_person(true);
+        HAS_SMOOTH_H.store(false, Relaxed);
+        return;
+    }
+    enforce_first_person(false);
+
+    if cfg.cam_mode == CameraFollowMode::Off || !valid {
         HAS_SMOOTH_H.store(false, Relaxed);
         return;
     }
@@ -268,27 +308,14 @@ fn rot_axis(v: [f32; 3], axis: [f32; 3], angle: f32) -> [f32; 3] {
 unsafe extern "C" fn on_cam_finalize(cam: *mut u8, focal: *mut f32) {
     let cfg = get_config();
     if cfg.cam_mode != CameraFollowMode::FirstPerson || !VEH_VALID.load(Relaxed) {
-        FP_WAS_MODE.store(false, Relaxed);
+        enforce_first_person(false);
         return;
     }
     if !ptr_ok(cam as usize) {
         return;
     }
 
-    // Ensure GTA enters its interior First-Person mode when FirstPerson is active.
-    let base = TITLE_BASE.load(Relaxed);
-    if base != 0 && !FP_WAS_MODE.swap(true, Relaxed) {
-        unsafe {
-            let get_vs: extern "C" fn() -> *mut u8 = std::mem::transmute(base + GET_VIEW_STATE_FN);
-            let vs = get_vs();
-            if ptr_ok(vs as usize) {
-                let mode_p = vs.add(VIEW_STATE_MODE_AT).cast::<u32>();
-                if mode_p.read_unaligned() != FIRST_PERSON_MODE {
-                    mode_p.write_unaligned(FIRST_PERSON_MODE);
-                }
-            }
-        }
-    }
+    enforce_first_person(true);
 
     // Pause dynamic head motion when holding Look Behind ('C'), Right Mouse, or ADS zoom.
     let zoom_x = unsafe { cam.add(CAM_ZOOM_X_AT).cast::<f32>().read_unaligned() };
@@ -392,21 +419,42 @@ unsafe extern "C" fn on_cam_finalize(cam: *mut u8, focal: *mut f32) {
 }
 
 fn alloc_near(near: usize) -> Option<*mut u8> {
-    const GRANULARITY: usize = 0x1_0000;
-    const MAX_DIST: usize = 0x7000_0000;
-    let base = near & !(GRANULARITY - 1);
-    for step in 1..(MAX_DIST / GRANULARITY) {
-        let delta = step * GRANULARITY;
-        for cand in [base.checked_sub(delta), base.checked_add(delta)] {
-            let Some(addr) = cand else { continue };
-            if !(0x1000_0000..0x0000_7fff_f000_0000).contains(&addr) {
-                continue;
-            }
-            let p = unsafe { VirtualAlloc(Some(addr as *const _), 4096, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE) };
-            if !p.is_null() {
-                return Some(p.cast::<u8>());
+    let lo = near.saturating_sub(0x7000_0000);
+    let hi = near.saturating_add(0x7000_0000).min(0x0000_7fff_f000_0000);
+    let mut addr = lo.max(0x1000_0000);
+    let mut mbi = MEMORY_BASIC_INFORMATION::default();
+    while addr < hi {
+        let queried = unsafe {
+            VirtualQuery(
+                Some(addr as *const c_void),
+                &mut mbi,
+                std::mem::size_of::<MEMORY_BASIC_INFORMATION>(),
+            )
+        };
+        if queried == 0 {
+            break;
+        }
+        if mbi.State == MEM_FREE && mbi.RegionSize >= 0x1000 {
+            let aligned = ((mbi.BaseAddress as usize) + 0xFFFF) & !0xFFFF;
+            if aligned >= lo && aligned < hi {
+                let p = unsafe {
+                    VirtualAlloc(
+                        Some(aligned as *const c_void),
+                        4096,
+                        MEM_RESERVE | MEM_COMMIT,
+                        PAGE_READWRITE,
+                    )
+                };
+                if !p.is_null() {
+                    return Some(p.cast::<u8>());
+                }
             }
         }
+        let next = (mbi.BaseAddress as usize).saturating_add(mbi.RegionSize);
+        if next <= addr {
+            break;
+        }
+        addr = next;
     }
     None
 }
@@ -423,6 +471,7 @@ fn install_fp_hook(base: usize) {
         return;
     }
     let Some(page) = alloc_near(site) else {
+        crate::log_msg(&format!("camera: fp alloc_near failed for {site:#x}"));
         return;
     };
     let mut c = Vec::with_capacity(192);

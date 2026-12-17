@@ -346,7 +346,10 @@ fn clear_binding(c: &mut Config, idx: i32) {
         3 => c.bind_clutch = None,
         4 => c.bind_shift_up = None,
         5 => c.bind_shift_down = None,
-        6 => c.bind_handbrake = None,
+        6 => {
+            c.bind_handbrake = None;
+            c.bind_handbrake_axis = None;
+        }
         7 => c.bind_clutch_btn = None,
         8..=14 => c.bind_gears[(idx - 8) as usize] = None,
         15 => c.bind_starter = None,
@@ -688,7 +691,7 @@ fn build_items(page: Page, cfg: &Config) -> Vec<MenuItem> {
                 (3, "Clutch Pedal", "Press your clutch pedal after pressing Enter.", fmt_axis_bind(cfg.bind_clutch)),
                 (4, "Shift Up", "Press your upshift paddle/lever after Enter.", fmt_btn_bind(cfg.bind_shift_up)),
                 (5, "Shift Down", "Press your downshift paddle/lever after Enter.", fmt_btn_bind(cfg.bind_shift_down)),
-                (6, "Handbrake", "Press your handbrake button after Enter.", fmt_btn_bind(cfg.bind_handbrake)),
+                (6, "Handbrake", "Press button OR pull analog handbrake after Enter.", if cfg.bind_handbrake_axis.is_some() { fmt_axis_bind(cfg.bind_handbrake_axis) } else { fmt_btn_bind(cfg.bind_handbrake) }),
                 (7, "Clutch Button", "Optional digital clutch button for wheels without a 3rd pedal.", fmt_btn_bind(cfg.bind_clutch_btn)),
                 (8, "H-Gear: Reverse", "Slot shifter into Reverse (Del to clear).", fmt_btn_bind(cfg.bind_gears[0])),
                 (9, "H-Gear: 1st", "Slot shifter into 1st gear (Del to clear).", fmt_btn_bind(cfg.bind_gears[1])),
@@ -844,6 +847,7 @@ fn activate_item(item: &MenuItem, lr: i32, enter: bool, del: bool) {
                 def.bind_shift_up = cur.bind_shift_up;
                 def.bind_shift_down = cur.bind_shift_down;
                 def.bind_handbrake = cur.bind_handbrake;
+                def.bind_handbrake_axis = cur.bind_handbrake_axis;
                 def.bind_clutch_btn = cur.bind_clutch_btn;
                 def.bind_starter = cur.bind_starter;
                 def.bind_horn = cur.bind_horn;

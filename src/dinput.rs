@@ -532,13 +532,15 @@ pub fn poll_all(
 pub fn check_learn_mode(devs: &[InputDevice]) -> Option<(LearnTarget, Option<AxisBind>, Option<ButtonBind>)> {
     let mut guard = LEARN_MODE.lock().ok()?;
     let learn = guard.as_ref()?;
-    if learn.target.is_axis() {
+    let check_axis = learn.target.is_axis() || learn.target == LearnTarget::Handbrake;
+    let check_btn = !learn.target.is_axis();
+    if check_axis {
         for (di, d) in devs.iter().enumerate().take(MAX_DEVS) {
             for (ai, &ax) in AxisId::ALL.iter().enumerate() {
                 let cur = axis_raw(&d.state, ax);
                 let base = learn.baseline_axes[di][ai];
                 let (lo, hi) = d.axis_ranges[ai];
-                let thresh = ((hi - lo).abs() / 4).max(8_000);
+                let thresh = ((hi - lo).abs() / 4).max(200);
                 if (cur - base).abs() > thresh {
                     let invert = cur < base;
                     let target = learn.target;
@@ -547,7 +549,8 @@ pub fn check_learn_mode(devs: &[InputDevice]) -> Option<(LearnTarget, Option<Axi
                 }
             }
         }
-    } else {
+    }
+    if check_btn {
         for (di, d) in devs.iter().enumerate().take(MAX_DEVS) {
             for (bi, &b) in d.state.rgbButtons.iter().enumerate() {
                 let down = (b & 0x80) != 0;

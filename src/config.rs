@@ -204,6 +204,7 @@ pub struct Config {
     pub bind_shift_up: Option<ButtonBind>,
     pub bind_shift_down: Option<ButtonBind>,
     pub bind_handbrake: Option<ButtonBind>,
+    pub bind_handbrake_axis: Option<AxisBind>,
     pub bind_clutch_btn: Option<ButtonBind>,
     pub bind_starter: Option<ButtonBind>,
     pub bind_horn: Option<ButtonBind>,
@@ -241,7 +242,7 @@ impl Default for Config {
             transmission: TransmissionMode::Automatic,
             realistic_clutch: true,
             clutch_realism: 0.70,
-            pedals_as_keys: true,
+            pedals_as_keys: false,
             cam_mode: CameraFollowMode::Chase,
             cam_follow: 1.0,
             cam_apex: 22.0,
@@ -259,6 +260,7 @@ impl Default for Config {
             bind_shift_up: None,
             bind_shift_down: None,
             bind_handbrake: None,
+            bind_handbrake_axis: None,
             bind_clutch_btn: None,
             bind_starter: None,
             bind_horn: None,
@@ -342,6 +344,7 @@ pub fn load_from_dir(dir: PathBuf) -> Config {
                 "bind_shift_up" => cfg.bind_shift_up = ButtonBind::parse_ini(v),
                 "bind_shift_down" => cfg.bind_shift_down = ButtonBind::parse_ini(v),
                 "bind_handbrake" => cfg.bind_handbrake = ButtonBind::parse_ini(v),
+                "bind_handbrake_axis" => cfg.bind_handbrake_axis = AxisBind::parse_ini(v),
                 "bind_clutch_btn" => cfg.bind_clutch_btn = ButtonBind::parse_ini(v),
                 "bind_starter" => cfg.bind_starter = ButtonBind::parse_ini(v),
                 "bind_horn" => cfg.bind_horn = ButtonBind::parse_ini(v),
@@ -421,6 +424,7 @@ pub fn save_config(cfg: &Config) {
          bind_shift_up={}\n\
          bind_shift_down={}\n\
          bind_handbrake={}\n\
+         bind_handbrake_axis={}\n\
          bind_clutch_btn={}\n\
          bind_starter={}\n\
          bind_horn={}\n\
@@ -476,6 +480,7 @@ pub fn save_config(cfg: &Config) {
         fmt_btn(cfg.bind_shift_up),
         fmt_btn(cfg.bind_shift_down),
         fmt_btn(cfg.bind_handbrake),
+        fmt_ax(cfg.bind_handbrake_axis),
         fmt_btn(cfg.bind_clutch_btn),
         fmt_btn(cfg.bind_starter),
         fmt_btn(cfg.bind_horn),
