@@ -1,4 +1,4 @@
-# WheelFFB (v2.7.0)
+# WheelFFB (v2.8.0)
 
 Universal DirectInput steering wheel, multi-device pedal/H-shifter, physics Force Feedback, realistic clutch/gearbox, dynamic camera (including First-Person cockpit DriveCam), and telemetry HUD mod (`WheelFFB.asi`) for GTA 6 (`1.0.2.1` on `vodka` / `larp`).
 
@@ -9,7 +9,8 @@ Universal DirectInput steering wheel, multi-device pedal/H-shifter, physics Forc
 ### Universal Wheel, Pedal & Shifter Support
 - **Any DirectInput (DI8) Force Feedback Wheel**: Automatically detects `DIDC_FORCEFEEDBACK` wheels (`Logitech` DFGT / G25 / G27 / G29 / G920 / G923 / G Pro, `Thrustmaster` T150 / T248 / T300 / T500 / T818 / TMX / T-GT / TS-PC / TS-XW, `Fanatec` CSL / ClubSport / Podium, `Moza`, `Simagic`, `Simucube`, `Cammus`, `Asetek`, `VRS`, `AccuForce`, `OpenFFBoard`, `PXN`, etc.).
 - **Up to 8 Simultaneous USB Devices**: Mix and match any wheel base, standalone pedals, USB H-shifter, and handbrake (`128` buttons & `8` axes per device).
-- **Interactive Binding + 6-Speed H-Shifter Wizard**: Bind any axis/button or run the step-by-step `R -> 1..6` Shifter Wizard in `F8 -> Device Bindings`.
+- **Interactive Binding + 6-Speed H-Shifter Wizard**: Bind any axis/button (including **analog or button handbrakes** like Moza HBP on Moza R9) or run the step-by-step `R -> 1..6` Shifter Wizard in `F8 -> Device Bindings`.
+- **Controller Coexistence**: Leaves centered steering and right-stick camera look untouched so PlayStation/Xbox controllers still work in-vehicle for looking around, pause map panning, and hotwire minigames, even with secondary USB shifters (e.g. MT-12) plugged in.
 - **Hardware Shift LEDs**: Native Windows HID driver for Logitech `G27`, `G29`, `G923`, and `G Pro` physical RPM shift LEDs (flashes at redline).
 
 ### Physics-Based Force Feedback
@@ -29,7 +30,7 @@ Universal DirectInput steering wheel, multi-device pedal/H-shifter, physics Forc
 - **Assetto-Style Realistic Clutch & True Engine Stall**:
   - Progressive clutch bite point (`DRIVE_CLUTCH`), clutch-bite creep in 1st/2nd/R, and gear grinding when shifting without clutch.
   - **True Engine Shutoff on Stall**: Calls `SetVehicleEngineOnInternal` so the engine actually dies (`0 RPM`, audio stops) until restarted by pressing the clutch / shifting to Neutral (or pressing your bound Starter button) with realistic starter cranking.
-- **250 Hz Delta-Sigma Pedals & Realistic Reverse**: Continuous delta-sigma modulation with adjustable `Pedal Deadzone` (`0–15%`) and `Clutch Bite Point` (`40–92%`). In Reverse gear, Gas drives backwards and Brake stops the car.
+- **True Analog Pedals & 250 Hz Delta-Sigma PWM**: Choose **Direct Analog** (`Pedals as Keys = Off`, writing straight to the game's analog triggers) or **250 Hz Delta-Sigma PWM** with adjustable `Pedal Deadzone` (`0–15%`) and `Clutch Bite Point` (`40–92%`). In Reverse gear, Gas drives backwards and Brake stops the car.
 - **Fun & Assists**:
   - **2-Step Launch Control** (`2500–6500 RPM`)
   - **Auto-Blip Downshift** (130 ms rev-match blip)
@@ -51,7 +52,7 @@ Universal DirectInput steering wheel, multi-device pedal/H-shifter, physics Forc
 
 ## Installation
 
-1. Download **`WheelFFB-v2.7.0.zip`** from Releases.
+1. Download **`WheelFFB-v2.8.0.zip`** from Releases.
 2. Extract **`WheelFFB.asi`** and **`WheelFFB.ini`** into your runner's `mods\` folder (e.g. `vodka_bin\mods\`).
 3. Ensure `LARP_NO_MODS=0` (and `LARP_VEHICLE_AUTO_CENTER=auto` for Chase/Drift Apex camera) in your launcher `.cmd`.
 4. Press **`F8`** in-game to open the settings menu, bind your wheel/pedals/shifter, and click **Save Config (WheelFFB.ini)**.
