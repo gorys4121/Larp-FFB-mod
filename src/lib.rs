@@ -48,6 +48,12 @@ static SPEED_STEER_HOOKED: AtomicBool = AtomicBool::new(false);
 static DRIVING_ACTIVE: AtomicBool = AtomicBool::new(false);
 static LINEAR_STEER_BITS: AtomicU32 = AtomicU32::new(0);
 static RAW_STEER_BITS: AtomicU32 = AtomicU32::new(0);
+static ANALOG_MODE_ACTIVE: AtomicBool = AtomicBool::new(false);
+static ANALOG_GAS_BITS: AtomicU32 = AtomicU32::new(0);
+static ANALOG_BRAKE_BITS: AtomicU32 = AtomicU32::new(0);
+static ANALOG_HANDBRAKE: AtomicBool = AtomicBool::new(false);
+static PAD_HORN: AtomicBool = AtomicBool::new(false);
+static PAD_LIGHTS: AtomicBool = AtomicBool::new(false);
 static CUR_VEH_PTR: AtomicUsize = AtomicUsize::new(0);
 static SET_ENGINE_ON_FN: AtomicUsize = AtomicUsize::new(0);
 static mut ORIG_SET_LEFT_STICK: usize = 0;
@@ -343,6 +349,13 @@ unsafe extern "C" fn hook_set_left_stick(io_pad: *mut u8) {
     }
     if !io_pad.is_null() && CONNECTED.load(Ordering::Relaxed) && DRIVING_ACTIVE.load(Ordering::Relaxed)
     {
+        // Let controller right stick pan the camera freely without camera follow fighting it.
+        let rx = unsafe { *(io_pad.add(0x40) as *const f32) };
+        let ry = unsafe { *(io_pad.add(0x44) as *const f32) };
+        if rx.is_finite() && ry.is_finite() && (rx.abs() > 0.08 || ry.abs() > 0.08) {
+            camera::notify_user_orbit();
+        }
+
         let linear = f32::from_bits(LINEAR_STEER_BITS.load(Ordering::Relaxed));
         if linear.abs() > 0.002 {
             // Gentle high-speed steering boost (up to 1.45x at 145+ km/h) to cure understeer without twitchiness.
@@ -354,14 +367,41 @@ unsafe extern "C" fn hook_set_left_stick(io_pad: *mut u8) {
             if !LOG_STICK.swap(true, Ordering::Relaxed) {
                 log_msg(&format!("hook_set_left_stick active linear={out_steer:.3}"));
             }
-        } else {
-            // Keep centered wheel at 0.0 so secondary USB devices (e.g. shifters/handbrakes) cannot pull steering.
-            let kb_steer = unsafe {
-                (GetAsyncKeyState(0x41) as u16 & 0x8000) != 0
-                    || (GetAsyncKeyState(0x44) as u16 & 0x8000) != 0
-            };
-            if !kb_steer {
-                unsafe { *(io_pad.add(0x38) as *mut f32) = 0.0 };
+        }
+
+        if ANALOG_MODE_ACTIVE.load(Ordering::Relaxed) {
+            let gas = f32::from_bits(ANALOG_GAS_BITS.load(Ordering::Relaxed)).clamp(0.0, 1.0);
+            let brk = f32::from_bits(ANALOG_BRAKE_BITS.load(Ordering::Relaxed)).clamp(0.0, 1.0);
+            unsafe {
+                let lt_ptr = io_pad.add(0x48) as *mut f32;
+                let rt_ptr = io_pad.add(0x4C) as *mut f32;
+                let lt_val = (*lt_ptr).max(brk);
+                let rt_val = (*rt_ptr).max(gas);
+                *lt_ptr = lt_val;
+                *rt_ptr = rt_val;
+                let btns = io_pad.add(0x30) as *mut u32;
+                if lt_val > 0.05 {
+                    *btns |= 1 << 0;
+                }
+                if rt_val > 0.05 {
+                    *btns |= 1 << 1;
+                }
+            }
+        }
+
+        unsafe {
+            let btns = io_pad.add(0x30) as *mut u32;
+            if ANALOG_HANDBRAKE.load(Ordering::Relaxed) {
+                *btns |= 1 << 3; // RB
+                *(io_pad.add(0x54) as *mut f32) = 1.0;
+            }
+            if PAD_HORN.load(Ordering::Relaxed) {
+                *btns |= 1 << 9; // L3
+                *(io_pad.add(0x6C) as *mut f32) = 1.0;
+            }
+            if PAD_LIGHTS.load(Ordering::Relaxed) {
+                *btns |= 1 << 13; // DPad Right
+                *(io_pad.add(0x7C) as *mut f32) = 1.0;
             }
         }
     }
@@ -741,7 +781,15 @@ fn apply_learn_result(cfg: &mut Config, target: LearnTarget, ax: Option<config::
         LearnTarget::Gas => if let Some(b) = ax { cfg.bind_gas = Some(b); },
         LearnTarget::Brake => if let Some(b) = ax { cfg.bind_brake = Some(b); },
         LearnTarget::Clutch => if let Some(b) = ax { cfg.bind_clutch = Some(b); },
-        LearnTarget::Handbrake => if let Some(b) = btn { cfg.bind_handbrake = Some(b); },
+        LearnTarget::Handbrake => {
+            if let Some(b) = ax {
+                cfg.bind_handbrake_axis = Some(b);
+                cfg.bind_handbrake = None;
+            } else if let Some(b) = btn {
+                cfg.bind_handbrake = Some(b);
+                cfg.bind_handbrake_axis = None;
+            }
+        }
         LearnTarget::ShiftUp => if let Some(b) = btn { cfg.bind_shift_up = Some(b); },
         LearnTarget::ShiftDown => if let Some(b) = btn { cfg.bind_shift_down = Some(b); },
         LearnTarget::ClutchBtn => if let Some(b) = btn { cfg.bind_clutch_btn = Some(b); },
@@ -879,6 +927,7 @@ fn worker() {
     let mut hb_held = false;
     let mut horn_held = false;
     let mut prev_lights = false;
+    let mut lights_release_at: Option<std::time::Instant> = None;
     let mut prev_cruise = false;
     let mut cruise_target_ms = 0.0f32;
 
@@ -1001,13 +1050,22 @@ fn worker() {
         gearbox::set_starter_held(starter_now);
         if telem.valid {
             let horn_now = cfg.bind_horn.is_some_and(|b| dinput::read_bound_button(&devs, b));
+            PAD_HORN.store(horn_now, Ordering::Relaxed);
             if horn_now != horn_held {
                 horn_held = horn_now;
                 send_key(0x12, horn_now); // E = Horn
             }
             let lights_now = cfg.bind_lights.is_some_and(|b| dinput::read_bound_button(&devs, b));
             if lights_now && !prev_lights {
+                lights_release_at = Some(std::time::Instant::now() + Duration::from_millis(80));
+                PAD_LIGHTS.store(true, Ordering::Relaxed);
                 send_key(0x23, true); // H = Headlights
+            }
+            if let Some(until) = lights_release_at
+                && std::time::Instant::now() >= until
+            {
+                lights_release_at = None;
+                PAD_LIGHTS.store(false, Ordering::Relaxed);
                 send_key(0x23, false);
             }
             prev_lights = lights_now;
@@ -1030,9 +1088,14 @@ fn worker() {
             }
         } else {
             menu::CRUISE_ACTIVE.store(false, Ordering::Relaxed);
+            PAD_HORN.store(false, Ordering::Relaxed);
+            PAD_LIGHTS.store(false, Ordering::Relaxed);
             if horn_held {
                 horn_held = false;
                 send_key(0x12, false);
+            }
+            if lights_release_at.take().is_some() {
+                send_key(0x23, false);
             }
         }
         menu::LIVE_STEER_BITS.store(raw_steer.to_bits(), Ordering::Relaxed);
@@ -1040,7 +1103,9 @@ fn worker() {
         menu::LIVE_BRAKE_BITS.store(brake.to_bits(), Ordering::Relaxed);
         menu::LIVE_CLUTCH_BITS.store(clutch.to_bits(), Ordering::Relaxed);
 
-        let hb = if let Some(hb_bind) = cfg.bind_handbrake {
+        let hb = if let Some(hb_ax) = cfg.bind_handbrake_axis {
+            dinput::read_bound_pedal(&devs, hb_ax) > 0.25
+        } else if let Some(hb_bind) = cfg.bind_handbrake {
             dinput::read_bound_button(&devs, hb_bind)
         } else {
             (devs[0].state.rgbButtons[4] & 0x80) != 0
@@ -1094,8 +1159,8 @@ fn worker() {
         };
         gearbox::set_inputs(telem.valid, speed, gas.max(kb_gas), clutch, h_gear);
 
-        // Continuous 250 Hz delta-sigma throttle/brake modulation + clutch bite creep + realistic Reverse gear pedals
-        if cfg.pedals_as_keys && telem.valid && !menu::MENU_OPEN.load(Ordering::Relaxed) {
+        // Continuous throttle/brake output: either 250 Hz delta-sigma key PWM OR direct analog ioPad triggers.
+        if telem.valid && !menu::MENU_OPEN.load(Ordering::Relaxed) {
             let stalled = gearbox::is_stalled();
             let creep = gearbox::should_creep();
             let in_rev = cfg.transmission != TransmissionMode::Automatic
@@ -1117,11 +1182,11 @@ fn worker() {
                 } else if gas <= 0.04 && creep {
                     0.28
                 } else {
-                    duty_of(gas, 1.30)
+                    duty_of(gas, if cfg.pedals_as_keys { 1.15 } else { 1.0 })
                 };
                 let (rev_brk_w, rev_brk_hb) = if brake > 0.08 {
                     if telem.v_fwd < -0.4 {
-                        (duty_of(brake, 1.20), false)
+                        (duty_of(brake, if cfg.pedals_as_keys { 1.10 } else { 1.0 }), false)
                     } else {
                         (0.0, true)
                     }
@@ -1137,7 +1202,7 @@ fn worker() {
                 } else if gas <= 0.04 && creep {
                     0.28
                 } else {
-                    duty_of(gas, 1.30)
+                    duty_of(gas, if cfg.pedals_as_keys { 1.15 } else { 1.0 })
                 };
                 if !stalled && menu::CRUISE_ACTIVE.load(Ordering::Relaxed) && gas <= 0.08 {
                     let err = cruise_target_ms - telem.v_fwd;
@@ -1152,7 +1217,7 @@ fn worker() {
                 }
                 let (fwd_brk_s, fwd_brk_hb) = if brake > 0.08 {
                     if telem.v_fwd > 0.35 || cfg.transmission == TransmissionMode::Automatic {
-                        (duty_of(brake, 1.20), false)
+                        (duty_of(brake, if cfg.pedals_as_keys { 1.10 } else { 1.0 }), false)
                     } else {
                         (0.0, true)
                     }
@@ -1162,39 +1227,56 @@ fn worker() {
                 (fwd_gas, fwd_brk_s, hb || fwd_brk_hb)
             };
 
-            let mut step_ds = |acc: &mut f32, target: f32| -> bool {
-                if target <= 0.001 {
-                    *acc = 0.0;
-                    return false;
-                }
-                if target >= 0.999 {
-                    *acc = 0.0;
-                    return true;
-                }
-                *acc += target;
-                if *acc >= 1.0 {
-                    *acc -= 1.0;
-                    true
-                } else {
-                    false
-                }
-            };
+            if cfg.pedals_as_keys {
+                ANALOG_MODE_ACTIVE.store(false, Ordering::Relaxed);
+                ANALOG_HANDBRAKE.store(false, Ordering::Relaxed);
+                let mut step_ds = |acc: &mut f32, target: f32| -> bool {
+                    if target <= 0.001 {
+                        *acc = 0.0;
+                        return false;
+                    }
+                    if target >= 0.999 {
+                        *acc = 0.0;
+                        return true;
+                    }
+                    *acc += target;
+                    if *acc >= 1.0 {
+                        *acc -= 1.0;
+                        true
+                    } else {
+                        false
+                    }
+                };
 
-            let g_now = step_ds(&mut gas_acc, w_target);
-            let b_now = step_ds(&mut brk_acc, s_target);
-            if g_now != gas_held {
-                gas_held = g_now;
-                send_key(0x11, g_now); // W
+                let g_now = step_ds(&mut gas_acc, w_target);
+                let b_now = step_ds(&mut brk_acc, s_target);
+                if g_now != gas_held {
+                    gas_held = g_now;
+                    send_key(0x11, g_now); // W
+                }
+                if b_now != brake_held {
+                    brake_held = b_now;
+                    send_key(0x1F, b_now); // S
+                }
+                if hb_hold != hb_held {
+                    hb_held = hb_hold;
+                    send_key(0x39, hb_hold); // Space
+                }
+            } else {
+                if gas_held { gas_held = false; send_key(0x11, false); }
+                if brake_held { brake_held = false; send_key(0x1F, false); }
+                if hb_hold != hb_held {
+                    hb_held = hb_hold;
+                    send_key(0x39, hb_hold); // Space
+                }
+                ANALOG_GAS_BITS.store(w_target.to_bits(), Ordering::Relaxed);
+                ANALOG_BRAKE_BITS.store(s_target.to_bits(), Ordering::Relaxed);
+                ANALOG_HANDBRAKE.store(hb_hold, Ordering::Relaxed);
+                ANALOG_MODE_ACTIVE.store(true, Ordering::Relaxed);
             }
-            if b_now != brake_held {
-                brake_held = b_now;
-                send_key(0x1F, b_now); // S
-            }
-            if hb_hold != hb_held {
-                hb_held = hb_hold;
-                send_key(0x39, hb_hold); // Space
-            }
-        } else if gas_held || brake_held || hb_held {
+        } else {
+            ANALOG_MODE_ACTIVE.store(false, Ordering::Relaxed);
+            ANALOG_HANDBRAKE.store(false, Ordering::Relaxed);
             if gas_held { gas_held = false; send_key(0x11, false); }
             if brake_held { brake_held = false; send_key(0x1F, false); }
             if hb_held { hb_held = false; send_key(0x39, false); }
