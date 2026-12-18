@@ -260,6 +260,7 @@ fn learn_target_from_idx(idx: i32) -> Option<LearnTarget> {
         16 => LearnTarget::Horn,
         17 => LearnTarget::Lights,
         18 => LearnTarget::Cruise,
+        19 => LearnTarget::CenterView,
         _ => return None,
     })
 }
@@ -356,6 +357,7 @@ fn clear_binding(c: &mut Config, idx: i32) {
         16 => c.bind_horn = None,
         17 => c.bind_lights = None,
         18 => c.bind_cruise = None,
+        19 => c.bind_center_view = None,
         _ => {}
     }
 }
@@ -646,19 +648,47 @@ fn build_items(page: Page, cfg: &Config) -> Vec<MenuItem> {
             MenuItem {
                 id: 46,
                 label: "FP Seat Fore / Aft",
-                desc: "First-Person cockpit seat forward/back offset (-20 cm to +20 cm).",
+                desc: "First-Person seat forward/back (-20 to +20 cm; auto-saves per car when seated).",
                 kind: RowKind::Value {
-                    text: format!("{:+.0} cm", cfg.fp_seat_y * 100.0),
-                    frac: ((cfg.fp_seat_y + 0.20) / 0.40).clamp(0.0, 1.0),
+                    text: {
+                        let sy = if camera::current_vehicle_model() != 0 {
+                            camera::current_seat_y()
+                        } else {
+                            cfg.fp_seat_y
+                        };
+                        format!("{:+.0} cm", sy * 100.0)
+                    },
+                    frac: {
+                        let sy = if camera::current_vehicle_model() != 0 {
+                            camera::current_seat_y()
+                        } else {
+                            cfg.fp_seat_y
+                        };
+                        ((sy + 0.20) / 0.40).clamp(0.0, 1.0)
+                    },
                 },
             },
             MenuItem {
                 id: 47,
                 label: "FP Seat Height",
-                desc: "First-Person cockpit seat up/down offset (-15 cm to +15 cm).",
+                desc: "First-Person seat up/down (-15 to +15 cm; auto-saves per car when seated).",
                 kind: RowKind::Value {
-                    text: format!("{:+.0} cm", cfg.fp_seat_z * 100.0),
-                    frac: ((cfg.fp_seat_z + 0.15) / 0.30).clamp(0.0, 1.0),
+                    text: {
+                        let sz = if camera::current_vehicle_model() != 0 {
+                            camera::current_seat_z()
+                        } else {
+                            cfg.fp_seat_z
+                        };
+                        format!("{:+.0} cm", sz * 100.0)
+                    },
+                    frac: {
+                        let sz = if camera::current_vehicle_model() != 0 {
+                            camera::current_seat_z()
+                        } else {
+                            cfg.fp_seat_z
+                        };
+                        ((sz + 0.15) / 0.30).clamp(0.0, 1.0)
+                    },
                 },
             },
             MenuItem {
@@ -668,6 +698,19 @@ fn build_items(page: Page, cfg: &Config) -> Vec<MenuItem> {
                 kind: RowKind::Value {
                     text: format!("{:.0}%", cfg.fp_fov_boost * 100.0),
                     frac: (cfg.fp_fov_boost / 0.30).clamp(0.0, 1.0),
+                },
+            },
+            MenuItem {
+                id: 49,
+                label: "FP Base FOV (This Car)",
+                desc: "Per-vehicle First-Person FOV (auto-saves per model; [ / ] keys or Del to reset).",
+                kind: RowKind::Value {
+                    text: if camera::current_vehicle_model() == 0 {
+                        "Not in Car".to_string()
+                    } else {
+                        format!("{:.0}%", camera::current_base_fov() * 100.0)
+                    },
+                    frac: ((camera::current_base_fov() - 0.60) / 1.0).clamp(0.0, 1.0),
                 },
             },
         ],
@@ -684,7 +727,7 @@ fn build_items(page: Page, cfg: &Config) -> Vec<MenuItem> {
                 desc: "Step-by-step binding for Reverse and Gears 1 through 6. Press Enter to start.",
                 kind: RowKind::Action,
             }];
-            let defs: [(i32, &'static str, &'static str, String); 19] = [
+            let defs: [(i32, &'static str, &'static str, String); 20] = [
                 (0, "Steer Axis", "Turn your wheel left/right after pressing Enter.", fmt_axis_bind(cfg.bind_steer)),
                 (1, "Throttle Pedal", "Press your gas pedal after pressing Enter.", fmt_axis_bind(cfg.bind_gas)),
                 (2, "Brake Pedal", "Press your brake pedal after pressing Enter.", fmt_axis_bind(cfg.bind_brake)),
@@ -704,6 +747,7 @@ fn build_items(page: Page, cfg: &Config) -> Vec<MenuItem> {
                 (16, "Horn", "Hold button to sound horn (E).", fmt_btn_bind(cfg.bind_horn)),
                 (17, "Headlights", "Press button to toggle headlights (H).", fmt_btn_bind(cfg.bind_lights)),
                 (18, "Cruise Control", "Press button to toggle Cruise Control at current speed.", fmt_btn_bind(cfg.bind_cruise)),
+                (19, "Center View", "Press button to recenter camera straight ahead.", fmt_btn_bind(cfg.bind_center_view)),
             ];
             for (idx, lbl, desc, txt) in defs {
                 v.push(MenuItem {
@@ -853,7 +897,9 @@ fn activate_item(item: &MenuItem, lr: i32, enter: bool, del: bool) {
                 def.bind_horn = cur.bind_horn;
                 def.bind_lights = cur.bind_lights;
                 def.bind_cruise = cur.bind_cruise;
+                def.bind_center_view = cur.bind_center_view;
                 def.bind_gears = cur.bind_gears;
+                def.veh_cams = cur.veh_cams;
                 update_config(|c| *c = def);
                 save_config(&get_config());
                 SAVED_FLASH.store(24, Relaxed);
@@ -918,9 +964,36 @@ fn activate_item(item: &MenuItem, lr: i32, enter: bool, del: bool) {
         43 => if enter || lr != 0 { update_config(|c| c.hud_enabled = !c.hud_enabled); }
         44 => if enter || lr != 0 { update_config(|c| c.hud_mph = !c.hud_mph); }
         45 => if enter || lr != 0 { update_config(|c| c.hud_telemetry = !c.hud_telemetry); }
-        46 => if lr != 0 { update_config(|c| c.fp_seat_y = (c.fp_seat_y + lr as f32 * 0.02).clamp(-0.20, 0.20)); }
-        47 => if lr != 0 { update_config(|c| c.fp_seat_z = (c.fp_seat_z + lr as f32 * 0.02).clamp(-0.15, 0.15)); }
+        46 => {
+            if camera::current_vehicle_model() != 0 {
+                if del {
+                    camera::adjust_current_seat_y(get_config().fp_seat_y - camera::current_seat_y());
+                } else if lr != 0 {
+                    camera::adjust_current_seat_y(lr as f32 * 0.02);
+                }
+            } else if lr != 0 {
+                update_config(|c| c.fp_seat_y = (c.fp_seat_y + lr as f32 * 0.02).clamp(-0.20, 0.20));
+            }
+        }
+        47 => {
+            if camera::current_vehicle_model() != 0 {
+                if del {
+                    camera::adjust_current_seat_z(get_config().fp_seat_z - camera::current_seat_z());
+                } else if lr != 0 {
+                    camera::adjust_current_seat_z(lr as f32 * 0.02);
+                }
+            } else if lr != 0 {
+                update_config(|c| c.fp_seat_z = (c.fp_seat_z + lr as f32 * 0.02).clamp(-0.15, 0.15));
+            }
+        }
         48 => if lr != 0 { update_config(|c| c.fp_fov_boost = (c.fp_fov_boost + lr as f32 * 0.02).clamp(0.0, 0.30)); }
+        49 => {
+            if del {
+                camera::reset_current_fov();
+            } else if lr != 0 {
+                camera::adjust_current_fov(lr as f32 * 0.02);
+            }
+        }
         50 => {
             if enter {
                 if WIZARD_STEP.load(Relaxed) >= 0 {
@@ -956,7 +1029,7 @@ fn activate_item(item: &MenuItem, lr: i32, enter: bool, del: bool) {
                 c.speed_limiter_kmh = if next < 30.0 { 0.0 } else { next.clamp(30.0, 220.0) };
             });
         }
-        100..=118 => {
+        100..=119 => {
             let bind_idx = item.id - 100;
             if del {
                 update_config(|c| clear_binding(c, bind_idx));
@@ -986,9 +1059,30 @@ fn set_item_frac(item_id: i32, frac: f32) {
         35 => update_config(|c| c.clutch_bite = ((0.40 + t * 0.52) * 50.0).round() / 50.0),
         41 => update_config(|c| c.cam_follow = ((0.1 + t * 1.9) * 20.0).round() / 20.0),
         42 => update_config(|c| c.cam_apex = (t * 1.5 * 20.0).round() / 20.0),
-        46 => update_config(|c| c.fp_seat_y = ((-0.20 + t * 0.40) * 50.0).round() / 50.0),
-        47 => update_config(|c| c.fp_seat_z = ((-0.15 + t * 0.30) * 50.0).round() / 50.0),
+        46 => {
+            let next = ((-0.20 + t * 0.40) * 50.0).round() / 50.0;
+            if camera::current_vehicle_model() != 0 {
+                camera::adjust_current_seat_y(next - camera::current_seat_y());
+            } else {
+                update_config(|c| c.fp_seat_y = next);
+            }
+        }
+        47 => {
+            let next = ((-0.15 + t * 0.30) * 50.0).round() / 50.0;
+            if camera::current_vehicle_model() != 0 {
+                camera::adjust_current_seat_z(next - camera::current_seat_z());
+            } else {
+                update_config(|c| c.fp_seat_z = next);
+            }
+        }
         48 => update_config(|c| c.fp_fov_boost = (t * 0.30 * 50.0).round() / 50.0),
+        49 => {
+            let model = camera::current_vehicle_model();
+            if model != 0 {
+                let next = ((0.60 + t * 1.0) * 50.0).round() / 50.0;
+                camera::adjust_current_fov(next - camera::current_base_fov());
+            }
+        }
         60 => update_config(|c| c.drift_assist = (t * 20.0).round() / 20.0),
         61 => update_config(|c| c.launch_rpm = if t < 0.05 { 0.0 } else { ((2500.0 + t * 4000.0) / 250.0).round() * 250.0 }),
         63 => update_config(|c| c.rack_weight = ((0.50 + t * 1.0) * 20.0).round() / 20.0),

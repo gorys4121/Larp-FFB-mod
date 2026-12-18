@@ -53,6 +53,7 @@ pub enum LearnTarget {
     Horn,
     Lights,
     Cruise,
+    CenterView,
     Gear(usize), // 0 = R, 1..=6 = 1..6
 }
 
