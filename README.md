@@ -1,6 +1,6 @@
-# WheelFFB (v2.8.0)
+# WheelFFB (v2.10.0)
 
-Universal DirectInput steering wheel, multi-device pedal/H-shifter, physics Force Feedback, realistic clutch/gearbox, dynamic camera (including First-Person cockpit DriveCam), and telemetry HUD mod (`WheelFFB.asi`) for GTA 6 (`1.0.2.1` on `vodka` / `larp`).
+Universal DirectInput steering wheel, multi-device pedal/H-shifter, physics Force Feedback, realistic clutch/gearbox, dynamic camera (including First-Person cockpit DriveCam with per-vehicle presets), and telemetry HUD mod (`WheelFFB.asi`) for game (`1.0.2.1` on `vodka` / `larp`).
 
 ---
 
@@ -10,6 +10,8 @@ Universal DirectInput steering wheel, multi-device pedal/H-shifter, physics Forc
 - **Any DirectInput (DI8) Force Feedback Wheel**: Automatically detects `DIDC_FORCEFEEDBACK` wheels (`Logitech` DFGT / G25 / G27 / G29 / G920 / G923 / G Pro, `Thrustmaster` T150 / T248 / T300 / T500 / T818 / TMX / T-GT / TS-PC / TS-XW, `Fanatec` CSL / ClubSport / Podium, `Moza`, `Simagic`, `Simucube`, `Cammus`, `Asetek`, `VRS`, `AccuForce`, `OpenFFBoard`, `PXN`, etc.).
 - **Up to 8 Simultaneous USB Devices**: Mix and match any wheel base, standalone pedals, USB H-shifter, and handbrake (`128` buttons & `8` axes per device).
 - **Interactive Binding + 6-Speed H-Shifter Wizard**: Bind any axis/button (including **analog or button handbrakes** like Moza HBP on Moza R9) or run the step-by-step `R -> 1..6` Shifter Wizard in `F8 -> Device Bindings`.
+- **Map & Pause Menu Isolation**: Automatically detects when the Map or Pause Menu is open and blocks wheel/pedal input from interfering with UI navigation, while holding the wheel steady with light damping and resuming FFB cleanly upon unpausing.
+- **Live Wheel & FFB Toggle**: Toggle **Wheel & FFB Active** in `F8 -> FFB & Steering` to immediately enable or disable wheel steering, pedals, and force feedback in real time without restarting the game.
 - **Controller Coexistence**: Leaves centered steering and right-stick camera look untouched so PlayStation/Xbox controllers still work in-vehicle for looking around, pause map panning, and hotwire minigames, even with secondary USB shifters (e.g. MT-12) plugged in.
 - **Hardware Shift LEDs**: Native Windows HID driver for Logitech `G27`, `G29`, `G923`, and `G Pro` physical RPM shift LEDs (flashes at redline).
 
@@ -37,22 +39,34 @@ Universal DirectInput steering wheel, multi-device pedal/H-shifter, physics Forc
   - **Ignition-Cut Upshift** (75 ms race-gearbox throttle cut)
   - **Drift Counter-Steer Boost** (`0–100%`)
   - **Cruise Control** & **City Speed Limiter** (`30–220 km/h`)
-  - Bindable **Horn (`E`)**, **Headlights (`H`)**, **Starter**, and **Cruise** buttons.
+  - Bindable **Horn (`E`)**, **Headlights (`H`)**, **Starter**, **Cruise**, and **Center View** buttons.
 
 ### Camera Modes & Live HUD
 - **4 Camera Modes**:
   - `Off (Game)`
   - `Chase Follow`
   - `Drift + Apex`
-  - `First Person` (dynamic cockpit DriveCam with look-ahead, drift slip yaw, G-force roll/surge, dynamic speed FOV, and `Seat Fore/Aft`, `Seat Height`, and `Dynamic FOV` sliders)
-- **GTA-Style `F8` Menu**: Compact double-buffered side panel (`Up/Down` navigate, `Left/Right` adjust, `Enter` select, `Backspace/Esc` back, `Del` clear binding) with `WH_KEYBOARD_LL` game-key locking while open.
+  - `First Person` (dynamic cockpit DriveCam with auto-centering on vehicle entry, look-ahead, drift slip yaw, G-force roll/surge, dynamic speed FOV, binoculars/zoom compatibility, and `Seat Fore/Aft`, `Seat Height`, and `Dynamic FOV` sliders)
+- **Per-Vehicle First-Person Camera Presets**: Automatically recognizes each vehicle model you enter and smoothly glides to your saved cockpit **FOV**, **Seat Fore/Aft**, and **Seat Height** (`WheelFFB.ini`). Adjust on the fly while seated (auto-saves per vehicle):
+  - **`[` / `]`**: Narrow / widen FOV
+  - **`Alt + Up` / `Alt + Down`**: Raise / lower seat height
+  - **`Alt + Right` / `Alt + Left`**: Move seat forward / back
+  - **`\`**: Reset current vehicle's FOV and seat position to defaults
+  - Also adjustable via **F8 -> Camera & HUD** (`FP Base FOV (This Car)`, `FP Seat Fore / Aft`, and `FP Seat Height`), with saved car presets preserved on Reset to Defaults.
+- **GTA-Style `F8` Menu**: Compact double-buffered side panel (`Up/Down` navigate, `Left/Right` adjust, `Enter` select, `Backspace/Esc` back, `Del` clear binding/reset car preset) with `WH_KEYBOARD_LL` game-key locking while open.
 - **Bottom-Right Sim HUD**: Gear indicator, `KM/H` / `MPH` speedometer, segmented RPM bar with shift-light flash (`>= 88%`), `CRU`/`LIM` status, **Pedal & FFB clipping bars**, **4-corner Tire Grip/Slip indicators**, and live **G-Force ball**.
+
+### SimHub Telemetry (Wind Sim, Bass Shakers & Dashes)
+- **Native UDP Export (No Plugin Required)**: Broadcasts live telemetry at ~62.5 Hz over localhost UDP (`127.0.0.1:20777`) using the 311-byte **Forza Motorsport 7 "Car Dash"** format.
+- **Full Rig Data**: Sends speed, RPM/max RPM, gear, steering, gas/brake/clutch, handbrake, longitudinal/lateral G-forces, yaw rate, and 4-corner suspension travel, tire slip, off-road rumble, and water depth.
+- **Clean Pause & Non-FFB Support**: Continues broadcasting even if FFB is toggled off or you are using non-FFB hardware, cleanly zeroing speed and forces whenever the Map or Pause Menu is open so wind sims and bass shakers don't get stuck.
+- **Quick Setup**: In SimHub, select **Forza Motorsport 7** as the game, set the **UDP Port** to **`20777`** in Game Config, and optionally save a dedicated ShakeIt/Dash profile named **`GTA VI`**.
 
 ---
 
 ## Installation
 
-1. Download **`WheelFFB-v2.8.0.zip`** from Releases.
+1. Download **`WheelFFB-v2.9.0.zip`** from Releases.
 2. Extract **`WheelFFB.asi`** and **`WheelFFB.ini`** into your runner's `mods\` folder (e.g. `vodka_bin\mods\`).
 3. Ensure `LARP_NO_MODS=0` (and `LARP_VEHICLE_AUTO_CENTER=auto` for Chase/Drift Apex camera) in your launcher `.cmd`.
 4. Press **`F8`** in-game to open the settings menu, bind your wheel/pedals/shifter, and click **Save Config (WheelFFB.ini)**.
@@ -68,3 +82,9 @@ cargo build --release
 ```
 
 Output DLL is at `target/release/WheelFFB.dll` — rename to `WheelFFB.asi`.
+
+---
+
+## Credits
+
+- **[@gorys4121](https://github.com/gorys4121)** — For original Repo and Source!
