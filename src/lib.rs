@@ -13,6 +13,7 @@ mod gearbox;
 mod hud;
 mod leds;
 mod menu;
+mod simhub;
 
 use std::ffi::c_void;
 use std::path::PathBuf;
@@ -914,6 +915,7 @@ fn worker() {
     let damper_coeff = (init_cfg.damper * init_cfg.ffb_gain * DI_FFNOMINALMAX as f32) as i32;
     let mut ffb = FfbRig::new(&devs[0].dev, devs[0].has_ffb, damper_coeff);
     let wheel_leds = leds::WheelLeds::open();
+    let mut simhub = simhub::SimHubBridge::new(20777);
 
     for (i, d) in devs.iter().enumerate() {
         log_msg(&format!(
@@ -1349,18 +1351,13 @@ fn worker() {
         if devs[0].has_ffb {
             if !cfg.enabled {
                 ffb.update(&devs[0].dev, 0, 0, 0, 0);
-                std::thread::sleep(Duration::from_millis(4));
-                continue;
-            }
-            if gearbox::is_sim_paused() {
+            } else if gearbox::is_sim_paused() {
                 // Hold wheel in place with steady damping and zero centering force;
                 // do not decay ffb_smooth so tension resumes cleanly on unpause.
                 let hold_damper = (0.45 * DI_FFNOMINALMAX as f32) as i32;
                 ffb.update(&devs[0].dev, 0, 0, 0, hold_damper);
-                std::thread::sleep(Duration::from_millis(4));
-                continue;
-            }
-            let (target_cf, extra_low, extra_high) = if telem.valid {
+            } else {
+                let (target_cf, extra_low, extra_high) = if telem.valid {
                 let front_count = if telem.num_wheels >= 2 { 2 } else { 1 };
                 let fl_g = telem.grounded[0];
                 let fr_g = if front_count == 2 { telem.grounded[1] } else { fl_g };
@@ -1639,6 +1636,33 @@ fn worker() {
             }
             ffb.update(&devs[0].dev, cf_i, low_u, high_u, cur_damper);
         }
+    }
+        
+        // Export telemetry to SimHub (Forza Data Out UDP) regardless of FFB / pause state.
+        let active = telem.valid && !gearbox::is_sim_paused();
+        simhub.maybe_send(&simhub::TelemetryData {
+            active,
+            speed_ms: speed,
+            v_fwd: telem.v_fwd,
+            v_lat: telem.v_lat,
+            yaw_rate: telem.yaw_rate,
+            g_lon: f32::from_bits(menu::LIVE_G_LON_BITS.load(Ordering::Relaxed)),
+            g_lat: f32::from_bits(menu::LIVE_G_LAT_BITS.load(Ordering::Relaxed)),
+            steer: raw_steer,
+            gas,
+            brake,
+            clutch,
+            handbrake: hb,
+            rpm: f32::from_bits(gearbox::SHOWN_RPM.load(Ordering::Relaxed)).max(0.0),
+            max_rpm: f32::from_bits(gearbox::SHOWN_TOP_RPM.load(Ordering::Relaxed)).max(6500.0),
+            gear: gearbox::SHOWN_GEAR.load(Ordering::Relaxed),
+            susp_comp: telem.susp_comp,
+            slip_lat: telem.slip_lat,
+            skid: telem.skid,
+            offroad: telem.offroad,
+            water: telem.water,
+            model_hash: telem.model_hash,
+        });
 
         std::thread::sleep(Duration::from_millis(4));
     }
