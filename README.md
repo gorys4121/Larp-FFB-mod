@@ -1,4 +1,4 @@
-# WheelFFB (v2.9.0)
+# WheelFFB (v2.10.0)
 
 Universal DirectInput steering wheel, multi-device pedal/H-shifter, physics Force Feedback, realistic clutch/gearbox, dynamic camera (including First-Person cockpit DriveCam with per-vehicle presets), and telemetry HUD mod (`WheelFFB.asi`) for game (`1.0.2.1` on `vodka` / `larp`).
 
