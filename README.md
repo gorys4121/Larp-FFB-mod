@@ -56,6 +56,12 @@ Universal DirectInput steering wheel, multi-device pedal/H-shifter, physics Forc
 - **GTA-Style `F8` Menu**: Compact double-buffered side panel (`Up/Down` navigate, `Left/Right` adjust, `Enter` select, `Backspace/Esc` back, `Del` clear binding/reset car preset) with `WH_KEYBOARD_LL` game-key locking while open.
 - **Bottom-Right Sim HUD**: Gear indicator, `KM/H` / `MPH` speedometer, segmented RPM bar with shift-light flash (`>= 88%`), `CRU`/`LIM` status, **Pedal & FFB clipping bars**, **4-corner Tire Grip/Slip indicators**, and live **G-Force ball**.
 
+### SimHub Telemetry (Wind Sim, Bass Shakers & Dashes)
+- **Native UDP Export (No Plugin Required)**: Broadcasts live telemetry at ~62.5 Hz over localhost UDP (`127.0.0.1:20777`) using the 311-byte **Forza Motorsport 7 "Car Dash"** format.
+- **Full Rig Data**: Sends speed, RPM/max RPM, gear, steering, gas/brake/clutch, handbrake, longitudinal/lateral G-forces, yaw rate, and 4-corner suspension travel, tire slip, off-road rumble, and water depth.
+- **Clean Pause & Non-FFB Support**: Continues broadcasting even if FFB is toggled off or you are using non-FFB hardware, cleanly zeroing speed and forces whenever the Map or Pause Menu is open so wind sims and bass shakers don't get stuck.
+- **Quick Setup**: In SimHub, select **Forza Motorsport 7** as the game, set the **UDP Port** to **`20777`** in Game Config, and optionally save a dedicated ShakeIt/Dash profile named **`GTA VI`**.
+
 ---
 
 ## Installation
@@ -76,3 +82,9 @@ cargo build --release
 ```
 
 Output DLL is at `target/release/WheelFFB.dll` — rename to `WheelFFB.asi`.
+
+---
+
+## Credits
+
+- **[@gorys4121](https://github.com/gorys4121)** — For original Repo and Source!
