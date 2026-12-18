@@ -1,6 +1,6 @@
-# WheelFFB (v2.8.0)
+# WheelFFB (v2.9.0)
 
-Universal DirectInput steering wheel, multi-device pedal/H-shifter, physics Force Feedback, realistic clutch/gearbox, dynamic camera (including First-Person cockpit DriveCam), and telemetry HUD mod (`WheelFFB.asi`) for GTA 6 (`1.0.2.1` on `vodka` / `larp`).
+Universal DirectInput steering wheel, multi-device pedal/H-shifter, physics Force Feedback, realistic clutch/gearbox, dynamic camera (including First-Person cockpit DriveCam), and telemetry HUD mod (`WheelFFB.asi`) for game (`1.0.2.1` on `vodka` / `larp`).
 
 ---
 
@@ -52,7 +52,7 @@ Universal DirectInput steering wheel, multi-device pedal/H-shifter, physics Forc
 
 ## Installation
 
-1. Download **`WheelFFB-v2.8.0.zip`** from Releases.
+1. Download **`WheelFFB-v2.9.0.zip`** from Releases.
 2. Extract **`WheelFFB.asi`** and **`WheelFFB.ini`** into your runner's `mods\` folder (e.g. `vodka_bin\mods\`).
 3. Ensure `LARP_NO_MODS=0` (and `LARP_VEHICLE_AUTO_CENTER=auto` for Chase/Drift Apex camera) in your launcher `.cmd`.
 4. Press **`F8`** in-game to open the settings menu, bind your wheel/pedals/shifter, and click **Save Config (WheelFFB.ini)**.
