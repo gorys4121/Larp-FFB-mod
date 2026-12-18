@@ -63,6 +63,7 @@ static PENDING_SHIFT: AtomicI32 = AtomicI32::new(0);
 
 static PLAYER: AtomicU64 = AtomicU64::new(0);
 static PLAYER_SEEN: AtomicU64 = AtomicU64::new(0);
+static LAST_TICK_MS: AtomicU64 = AtomicU64::new(0);
 static HELD_GEAR: AtomicI32 = AtomicI32::new(-1);
 static STALLED: AtomicBool = AtomicBool::new(false);
 static GRINDING: AtomicBool = AtomicBool::new(false);
@@ -164,7 +165,15 @@ pub fn is_stalled() -> bool {
 
 pub fn is_grinding() -> bool {
     GRINDING.load(Relaxed)
-}
+} // clutch too low for H-shifter gear change
+
+pub fn is_sim_paused() -> bool {
+    let last = LAST_TICK_MS.load(Relaxed);
+    if !HOOKED.load(Relaxed) || last == 0 {
+        return false;
+    }
+    ms().saturating_sub(last) > 250
+} // 4 frames at 60fps
 
 struct Finder {
     candidates: Vec<(u64, u32, u64)>,
@@ -278,6 +287,7 @@ fn pointer_ok(p: u64) -> bool {
 }
 
 unsafe extern "C" fn on_entry(regs: *mut Regs) {
+    LAST_TICK_MS.store(ms(), Relaxed);
     let r = unsafe { &mut *regs };
     let gb = r.rcx;
     if !pointer_ok(gb) {

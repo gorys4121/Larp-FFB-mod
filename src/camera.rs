@@ -41,6 +41,12 @@ const CAM_ZOOM_X_AT: usize = 0x1b20;
 
 static HOOKED: AtomicBool = AtomicBool::new(false);
 static FP_HOOKED: AtomicBool = AtomicBool::new(false);
+static CUR_VEH_MODEL: AtomicU64 = AtomicU64::new(0);
+static FP_BASE_FOV_BITS: AtomicU32 = AtomicU32::new(0x3f80_0000); // 1.0
+static FP_SEAT_Y_BITS: AtomicU32 = AtomicU32::new(0);
+static FP_SEAT_Z_BITS: AtomicU32 = AtomicU32::new(0);
+static FP_SEAT_Y_SMOOTH_BITS: AtomicU32 = AtomicU32::new(0);
+static FP_SEAT_Z_SMOOTH_BITS: AtomicU32 = AtomicU32::new(0);
 static TITLE_BASE: AtomicUsize = AtomicUsize::new(0);
 static mut ORIG_CAM_UPDATE: usize = 0;
 
@@ -65,6 +71,7 @@ static FP_SWAY_OFF_BITS: AtomicU32 = AtomicU32::new(0);
 static FP_FOV_BITS: AtomicU32 = AtomicU32::new(0x3f80_0000); // 1.0
 static FP_WAS_MODE: AtomicBool = AtomicBool::new(false);
 static FP_SAVED_MODE: AtomicU32 = AtomicU32::new(1);
+static RECENTER_UNTIL_MS: AtomicU64 = AtomicU64::new(0);
 
 static STEER_SMOOTH_BITS: AtomicU32 = AtomicU32::new(0);
 static HAS_SMOOTH_H: AtomicBool = AtomicBool::new(false);
@@ -102,7 +109,10 @@ pub fn set_vehicle_state(
     speed: f32,
     steer_norm: f32,
 ) {
-    VEH_VALID.store(valid, Relaxed);
+    let was_valid = VEH_VALID.swap(valid, Relaxed);
+    if valid && !was_valid {
+        request_recenter();
+    }
     FWD_X_BITS.store(fwd_x.to_bits(), Relaxed);
     FWD_Y_BITS.store(fwd_y.to_bits(), Relaxed);
     VEL_X_BITS.store(vel_x.to_bits(), Relaxed);
@@ -118,6 +128,12 @@ pub fn set_vehicle_state(
         FP_SWAY_OFF_BITS.store(0, Relaxed);
         FP_FOV_BITS.store(1.0f32.to_bits(), Relaxed);
         FP_WAS_MODE.store(false, Relaxed);
+        CUR_VEH_MODEL.store(0, Relaxed);
+        FP_BASE_FOV_BITS.store(1.0f32.to_bits(), Relaxed);
+        FP_SEAT_Y_BITS.store(0, Relaxed);
+        FP_SEAT_Z_BITS.store(0, Relaxed);
+        FP_SEAT_Y_SMOOTH_BITS.store(0, Relaxed);
+        FP_SEAT_Z_SMOOTH_BITS.store(0, Relaxed);
     }
 }
 
@@ -136,6 +152,70 @@ pub fn is_hooked() -> bool {
 pub fn notify_user_orbit() {
     USER_ORBIT_UNTIL_MS.store(now_ms() + 800, Relaxed);
     HAS_SMOOTH_H.store(false, Relaxed);
+}
+
+pub fn request_recenter() {
+    RECENTER_UNTIL_MS.store(now_ms() + 600, Relaxed);
+    USER_ORBIT_UNTIL_MS.store(0, Relaxed);
+    HAS_SMOOTH_H.store(false, Relaxed);
+    FP_YAW_OFF_BITS.store(0, Relaxed);
+}
+
+pub fn set_vehicle_model(model: u64) {
+    let prev = CUR_VEH_MODEL.swap(model, Relaxed);
+    if prev != model {
+        let p = crate::config::get_veh_cam(model);
+        FP_BASE_FOV_BITS.store(p.fov.to_bits(), Relaxed);
+        FP_SEAT_Y_BITS.store(p.seat_y.to_bits(), Relaxed);
+        FP_SEAT_Z_BITS.store(p.seat_z.to_bits(), Relaxed);
+    }
+}
+
+pub fn current_vehicle_model() -> u64 {
+    CUR_VEH_MODEL.load(Relaxed)
+}
+
+pub fn current_base_fov() -> f32 {
+    f32::from_bits(FP_BASE_FOV_BITS.load(Relaxed)).clamp(0.60, 1.60)
+}
+
+pub fn current_seat_y() -> f32 {
+    f32::from_bits(FP_SEAT_Y_BITS.load(Relaxed)).clamp(-0.20, 0.20)
+}
+
+pub fn current_seat_z() -> f32 {
+    f32::from_bits(FP_SEAT_Z_BITS.load(Relaxed)).clamp(-0.15, 0.15)
+}
+
+fn save_current_veh_cam(fov: f32, seat_y: f32, seat_z: f32) {
+    let model = CUR_VEH_MODEL.load(Relaxed);
+    if model == 0 {
+        return;
+    }
+    let fov = fov.clamp(0.60, 1.60);
+    let seat_y = seat_y.clamp(-0.20, 0.20);
+    let seat_z = seat_z.clamp(-0.15, 0.15);
+    FP_BASE_FOV_BITS.store(fov.to_bits(), Relaxed);
+    FP_SEAT_Y_BITS.store(seat_y.to_bits(), Relaxed);
+    FP_SEAT_Z_BITS.store(seat_z.to_bits(), Relaxed);
+    crate::config::set_veh_cam(model, crate::config::VehCamPreset { fov, seat_y, seat_z });
+}
+
+pub fn adjust_current_fov(delta: f32) {
+    save_current_veh_cam(current_base_fov() + delta, current_seat_y(), current_seat_z());
+}
+
+pub fn adjust_current_seat_y(delta: f32) {
+    save_current_veh_cam(current_base_fov(), current_seat_y() + delta, current_seat_z());
+}
+
+pub fn adjust_current_seat_z(delta: f32) {
+    save_current_veh_cam(current_base_fov(), current_seat_y(), current_seat_z() + delta);
+}
+
+pub fn reset_current_fov() {
+    let cfg = get_config();
+    save_current_veh_cam(1.0, cfg.fp_seat_y, cfg.fp_seat_z);
 }
 
 fn enforce_first_person(want_fp: bool) {
@@ -175,6 +255,28 @@ unsafe extern "C" fn hook_cam_update(ac: *mut u8, flag: u64) {
     if cfg.cam_mode == CameraFollowMode::FirstPerson && valid {
         enforce_first_person(true);
         HAS_SMOOTH_H.store(false, Relaxed);
+        if now_ms() < RECENTER_UNTIL_MS.load(Relaxed) && ptr_ok(ac as usize) {
+            unsafe {
+                let h_ptr = *((ac.add(0xD8)) as *const *mut f32);
+                let p_ptr = *((ac.add(0xE0)) as *const *const f32);
+                if ptr_ok(h_ptr as usize) && ptr_ok(p_ptr as usize) {
+                    let cur_p = p_ptr.read_unaligned();
+                    let fwd_x = f32::from_bits(FWD_X_BITS.load(Relaxed));
+                    let fwd_y = f32::from_bits(FWD_Y_BITS.load(Relaxed));
+                    let car_h = (-fwd_x).atan2(fwd_y);
+                    if car_h.is_finite() && cur_p.is_finite() {
+                        h_ptr.write_unaligned(car_h);
+                        let out_ptr = *((ac.add(0xE8)) as *const *mut [f32; 4]);
+                        if ptr_ok(out_ptr as usize) {
+                            out_ptr.write_unaligned([car_h, cur_p, 0.0, 0.0]);
+                        }
+                        (ac.add(0xF0) as *mut [f32; 4]).write_unaligned([car_h, cur_p, 0.0, 0.0]);
+                        (ac.add(0x80) as *mut f32).write_unaligned(car_h);
+                        (ac.add(0x90) as *mut f32).write_unaligned(car_h);
+                    }
+                }
+            }
+        }
         return;
     }
     enforce_first_person(false);
@@ -315,8 +417,6 @@ unsafe extern "C" fn on_cam_finalize(cam: *mut u8, focal: *mut f32) {
         return;
     }
 
-    enforce_first_person(true);
-
     // Pause dynamic head motion when holding Look Behind ('C'), Right Mouse, or ADS zoom.
     let zoom_x = unsafe { cam.add(CAM_ZOOM_X_AT).cast::<f32>().read_unaligned() };
     let aiming = (0.05..0.95).contains(&zoom_x)
@@ -325,6 +425,8 @@ unsafe extern "C" fn on_cam_finalize(cam: *mut u8, focal: *mut f32) {
     if aiming {
         return;
     }
+
+    enforce_first_person(true);
 
     unsafe {
         let read_v3 = |off: usize| -> [f32; 3] {
@@ -393,10 +495,20 @@ unsafe extern "C" fn on_cam_finalize(cam: *mut u8, focal: *mut f32) {
         let right_yawed = norm3(rot_axis(right, up, yaw_off));
         let new_right = norm3(rot_axis(right_yawed, new_fwd, roll_off));
         let new_up = norm3(rot_axis(up, new_fwd, roll_off));
+        let target_sy = current_seat_y();
+        let prev_sy = f32::from_bits(FP_SEAT_Y_SMOOTH_BITS.load(Relaxed));
+        let seat_y = prev_sy * 0.92 + target_sy * 0.08;
+        FP_SEAT_Y_SMOOTH_BITS.store(seat_y.to_bits(), Relaxed);
+
+        let target_sz = current_seat_z();
+        let prev_sz = f32::from_bits(FP_SEAT_Z_SMOOTH_BITS.load(Relaxed));
+        let seat_z = prev_sz * 0.92 + target_sz * 0.08;
+        FP_SEAT_Z_SMOOTH_BITS.store(seat_z.to_bits(), Relaxed);
+
         let new_pos = [
-            pos[0] + fwd[0] * (surge + cfg.fp_seat_y) + right[0] * sway + up[0] * cfg.fp_seat_z,
-            pos[1] + fwd[1] * (surge + cfg.fp_seat_y) + right[1] * sway + up[1] * cfg.fp_seat_z,
-            pos[2] + fwd[2] * (surge + cfg.fp_seat_y) + right[2] * sway + up[2] * cfg.fp_seat_z,
+            pos[0] + fwd[0] * (surge + seat_y) + right[0] * sway + up[0] * seat_z,
+            pos[1] + fwd[1] * (surge + seat_y) + right[1] * sway + up[1] * seat_z,
+            pos[2] + fwd[2] * (surge + seat_y) + right[2] * sway + up[2] * seat_z,
         ];
 
         write_v3(CAM_RIGHT_AT, new_right);
@@ -404,8 +516,10 @@ unsafe extern "C" fn on_cam_finalize(cam: *mut u8, focal: *mut f32) {
         write_v3(CAM_UP_AT, new_up);
         write_v3(CAM_POS_AT, new_pos);
 
-        // 4. Dynamic speed FOV
-        let target_fov = 1.0 + (speed / 45.0).clamp(0.0, 1.0) * cfg.fp_fov_boost.clamp(0.0, 0.30);
+        // 4. Dynamic speed FOV + per-vehicle base FOV
+        let base_fov = f32::from_bits(FP_BASE_FOV_BITS.load(Relaxed)).clamp(0.60, 1.60);
+        let target_fov =
+            base_fov * (1.0 + (speed / 45.0).clamp(0.0, 1.0) * cfg.fp_fov_boost.clamp(0.0, 0.30));
         let prev_fov = f32::from_bits(FP_FOV_BITS.load(Relaxed));
         let fov_scale = prev_fov * 0.92 + target_fov * 0.08;
         FP_FOV_BITS.store(fov_scale.to_bits(), Relaxed);

@@ -2,6 +2,7 @@
 
 use std::path::PathBuf;
 use std::sync::{Mutex, OnceLock};
+use std::collections::BTreeMap;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum CameraFollowMode {
@@ -157,6 +158,13 @@ impl ButtonBind {
     }
 }
 
+#[derive(Clone, Copy, Debug)]
+pub struct VehCamPreset {
+    pub fov: f32,
+    pub seat_y: f32,
+    pub seat_z: f32,
+}
+
 #[derive(Clone)]
 pub struct Config {
     pub enabled: bool,
@@ -210,8 +218,10 @@ pub struct Config {
     pub bind_horn: Option<ButtonBind>,
     pub bind_lights: Option<ButtonBind>,
     pub bind_cruise: Option<ButtonBind>,
+    pub bind_center_view: Option<ButtonBind>,
     // H-shifter gears 1..=6 and reverse (index 0 = R, 1..=6 = 1st..6th)
     pub bind_gears: [Option<ButtonBind>; 7],
+    pub veh_cams: BTreeMap<u64, VehCamPreset>,
 }
 
 impl Default for Config {
@@ -266,7 +276,9 @@ impl Default for Config {
             bind_horn: None,
             bind_lights: None,
             bind_cruise: None,
+            bind_center_view: None,
             bind_gears: [None; 7],
+            veh_cams: BTreeMap::new(),
         }
     }
 }
@@ -286,6 +298,47 @@ pub fn update_config(f: impl FnOnce(&mut Config)) {
     if let Ok(mut g) = LIVE_CONFIG.lock() {
         let cfg = g.get_or_insert_with(Config::default);
         f(cfg);
+    }
+}
+
+pub fn get_veh_cam(model: u64) -> VehCamPreset {
+    let cfg = get_config();
+    if model != 0 {
+        if let Some(&p) = cfg.veh_cams.get(&model) {
+            return p;
+        }
+    }
+    VehCamPreset {
+        fov: 1.0,
+        seat_y: cfg.fp_seat_y,
+        seat_z: cfg.fp_seat_z,
+    }
+}
+
+pub fn set_veh_cam(model: u64, preset: VehCamPreset) {
+    if model == 0 {
+        return;
+    }
+    let clamped = VehCamPreset {
+        fov: preset.fov.clamp(0.60, 1.60),
+        seat_y: preset.seat_y.clamp(-0.20, 0.20),
+        seat_z: preset.seat_z.clamp(-0.15, 0.15),
+    };
+    let mut snapshot = None;
+    if let Ok(mut g) = LIVE_CONFIG.lock() {
+        let cfg = g.get_or_insert_with(Config::default);
+        let is_default = (clamped.fov - 1.0).abs() < 0.005
+            && (clamped.seat_y - cfg.fp_seat_y).abs() < 0.005
+            && (clamped.seat_z - cfg.fp_seat_z).abs() < 0.005;
+        if is_default {
+            cfg.veh_cams.remove(&model);
+        } else {
+            cfg.veh_cams.insert(model, clamped);
+        }
+        snapshot = Some(cfg.clone());
+    }
+    if let Some(cfg) = snapshot {
+        save_config(&cfg);
     }
 }
 
@@ -350,6 +403,7 @@ pub fn load_from_dir(dir: PathBuf) -> Config {
                 "bind_horn" => cfg.bind_horn = ButtonBind::parse_ini(v),
                 "bind_lights" => cfg.bind_lights = ButtonBind::parse_ini(v),
                 "bind_cruise" => cfg.bind_cruise = ButtonBind::parse_ini(v),
+                "bind_center_view" => cfg.bind_center_view = ButtonBind::parse_ini(v),
                 "bind_gear_r" => cfg.bind_gears[0] = ButtonBind::parse_ini(v),
                 "bind_gear_1" => cfg.bind_gears[1] = ButtonBind::parse_ini(v),
                 "bind_gear_2" => cfg.bind_gears[2] = ButtonBind::parse_ini(v),
@@ -357,7 +411,40 @@ pub fn load_from_dir(dir: PathBuf) -> Config {
                 "bind_gear_4" => cfg.bind_gears[4] = ButtonBind::parse_ini(v),
                 "bind_gear_5" => cfg.bind_gears[5] = ButtonBind::parse_ini(v),
                 "bind_gear_6" => cfg.bind_gears[6] = ButtonBind::parse_ini(v),
-                _ => {}
+                // Unknown key, check for vehicle FOV overrides
+                _ => {
+                    if let Some(hex) = k.strip_prefix("veh_cam_0x") {
+                        let mut parts = v.split(':');
+                        if let (Ok(model), Some(Ok(fov)), Some(Ok(sy)), Some(Ok(sz))) = (
+                            u64::from_str_radix(hex, 16),
+                            parts.next().map(str::parse::<f32>),
+                            parts.next().map(str::parse::<f32>),
+                            parts.next().map(str::parse::<f32>),
+                        ) {
+                            cfg.veh_cams.insert(
+                                model,
+                                VehCamPreset {
+                                    fov: fov.clamp(0.60, 1.60),
+                                    seat_y: sy.clamp(-0.20, 0.20),
+                                    seat_z: sz.clamp(-0.15, 0.15),
+                                },
+                            );
+                        }
+                    } else if let Some(hex) = k.strip_prefix("veh_fov_0x") {
+                        if let (Ok(model), Ok(fov)) =
+                            (u64::from_str_radix(hex, 16), v.parse::<f32>())
+                        {
+                            cfg.veh_cams.insert(
+                                model,
+                                VehCamPreset {
+                                    fov: fov.clamp(0.60, 1.60),
+                                    seat_y: cfg.fp_seat_y,
+                                    seat_z: cfg.fp_seat_z,
+                                },
+                            );
+                        }
+                    }
+                }
             }
         }
     } else {
@@ -379,7 +466,7 @@ pub fn save_config(cfg: &Config) {
     let fmt_ax = |b: Option<AxisBind>| b.map_or_else(|| "auto".to_owned(), |x| x.fmt_ini());
     let fmt_btn = |b: Option<ButtonBind>| b.map_or_else(|| "auto".to_owned(), |x| x.fmt_ini());
 
-    let text = format!(
+    let mut text = format!(
         "[WheelFFB]\n\
          enabled={}\n\
          hw_angle={:.0}\n\
@@ -430,6 +517,7 @@ pub fn save_config(cfg: &Config) {
          bind_horn={}\n\
          bind_lights={}\n\
          bind_cruise={}\n\
+         bind_center_view={}\n\
          bind_gear_r={}\n\
          bind_gear_1={}\n\
          bind_gear_2={}\n\
@@ -486,6 +574,7 @@ pub fn save_config(cfg: &Config) {
         fmt_btn(cfg.bind_horn),
         fmt_btn(cfg.bind_lights),
         fmt_btn(cfg.bind_cruise),
+        fmt_btn(cfg.bind_center_view),
         fmt_btn(cfg.bind_gears[0]),
         fmt_btn(cfg.bind_gears[1]),
         fmt_btn(cfg.bind_gears[2]),
@@ -494,5 +583,11 @@ pub fn save_config(cfg: &Config) {
         fmt_btn(cfg.bind_gears[5]),
         fmt_btn(cfg.bind_gears[6]),
     );
+    for (&model, p) in &cfg.veh_cams {
+        text.push_str(&format!(
+            "veh_cam_0x{model:016X}={:.2}:{:.2}:{:.2}\n",
+            p.fov, p.seat_y, p.seat_z
+        ));
+    }
     let _ = std::fs::write(path, text);
 }
