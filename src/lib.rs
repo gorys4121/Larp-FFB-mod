@@ -366,10 +366,15 @@ unsafe extern "C" fn hook_set_left_stick(io_pad: *mut u8) {
             let spd = f32::from_bits(menu::LIVE_SPEED_BITS.load(Ordering::Relaxed));
             let hi_spd_boost = 1.0 + ((spd - 14.0) / 26.0).clamp(0.0, 1.0) * 0.45;
             let out_steer = (linear * hi_spd_boost).clamp(-1.0, 1.0);
-            unsafe { *(io_pad.add(0x38) as *mut f32) = out_steer };
-            static LOG_STICK: AtomicBool = AtomicBool::new(false);
-            if !LOG_STICK.swap(true, Ordering::Relaxed) {
-                log_msg(&format!("hook_set_left_stick active linear={out_steer:.3}"));
+            let pad_lx = unsafe { *(io_pad.add(0x38) as *const f32) };
+
+            // Let both wheel and controller work together: whichever input is stronger wins.
+            if !pad_lx.is_finite() || out_steer.abs() >= pad_lx.abs() {
+                unsafe { *(io_pad.add(0x38) as *mut f32) = out_steer };
+                static LOG_STICK: AtomicBool = AtomicBool::new(false);
+                if !LOG_STICK.swap(true, Ordering::Relaxed) {
+                    log_msg(&format!("hook_set_left_stick active linear={out_steer:.3}"));
+                }
             }
         }
         if ANALOG_MODE_ACTIVE.load(Ordering::Relaxed) {
@@ -1638,31 +1643,41 @@ fn worker() {
         }
     }
         
-        // Export telemetry to SimHub (Forza Data Out UDP) regardless of FFB / pause state.
-        let active = telem.valid && !gearbox::is_sim_paused();
-        simhub.maybe_send(&simhub::TelemetryData {
-            active,
-            speed_ms: speed,
-            v_fwd: telem.v_fwd,
-            v_lat: telem.v_lat,
-            yaw_rate: telem.yaw_rate,
-            g_lon: f32::from_bits(menu::LIVE_G_LON_BITS.load(Ordering::Relaxed)),
-            g_lat: f32::from_bits(menu::LIVE_G_LAT_BITS.load(Ordering::Relaxed)),
-            steer: raw_steer,
-            gas,
-            brake,
-            clutch,
-            handbrake: hb,
-            rpm: f32::from_bits(gearbox::SHOWN_RPM.load(Ordering::Relaxed)).max(0.0),
+        // Export telemetry to SimHub regardless of FFB / pause state so FLAG_PAUSED & zeroed values always send.
+        let paused = gearbox::is_sim_paused();
+        let mut flags = 0u16;
+        if telem.valid { flags |= simhub::FLAG_VALID; }
+        if paused { flags |= simhub::FLAG_PAUSED; }
+        if gearbox::is_stalled() { flags |= simhub::FLAG_STALLED; }
+        if telem.offroad.iter().any(|&x| x) { flags |= simhub::FLAG_OFFROAD; }
+        if telem.water.iter().any(|&x| x) { flags |= simhub::FLAG_WATER; }
+        if menu::CRUISE_ACTIVE.load(Ordering::Relaxed) { flags |= simhub::FLAG_CRUISE; }
+
+        let active = telem.valid && !paused;
+        let pkt = simhub::TelemetryPacket {
+            magic: *b"WFFB",
+            version: simhub::PACKET_VERSION,
+            flags,
+            speed_ms: if active { speed } else { 0.0 },
+            v_fwd: if active { telem.v_fwd } else { 0.0 },
+            v_lat: if active { telem.v_lat } else { 0.0 },
+            yaw_rate: if active { telem.yaw_rate } else { 0.0 },
+            g_lon: if active { f32::from_bits(menu::LIVE_G_LON_BITS.load(Ordering::Relaxed)) } else { 0.0 },
+            g_lat: if active { f32::from_bits(menu::LIVE_G_LAT_BITS.load(Ordering::Relaxed)) } else { 0.0 },
+            steer: if active { raw_steer } else { 0.0 },
+            gas: if active { gas } else { 0.0 },
+            brake: if active { brake } else { 0.0 },
+            clutch: if active { clutch } else { 0.0 },
+            rpm: if active { f32::from_bits(gearbox::SHOWN_RPM.load(Ordering::Relaxed)).max(0.0) } else { 0.0 },
             max_rpm: f32::from_bits(gearbox::SHOWN_TOP_RPM.load(Ordering::Relaxed)).max(6500.0),
-            gear: gearbox::SHOWN_GEAR.load(Ordering::Relaxed),
-            susp_comp: telem.susp_comp,
-            slip_lat: telem.slip_lat,
-            skid: telem.skid,
-            offroad: telem.offroad,
-            water: telem.water,
-            model_hash: telem.model_hash,
-        });
+            gear: if active { gearbox::SHOWN_GEAR.load(Ordering::Relaxed) } else { -1 },
+            susp_comp: if active { telem.susp_comp } else { [0.0; 4] },
+            slip_lat: if active { telem.slip_lat } else { [0.0; 4] },
+            skid: if active { telem.skid } else { [0.0; 4] },
+            grounded: if active { telem.grounded.map(|g| g as u8) } else { [0; 4] },
+            model_hash: if active { telem.model_hash } else { 0 },
+        };
+        simhub.maybe_send(&pkt);
 
         std::thread::sleep(Duration::from_millis(4));
     }
