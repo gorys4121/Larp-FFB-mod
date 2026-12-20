@@ -72,6 +72,9 @@ static FP_FOV_BITS: AtomicU32 = AtomicU32::new(0x3f80_0000); // 1.0
 static FP_WAS_MODE: AtomicBool = AtomicBool::new(false);
 static FP_SAVED_MODE: AtomicU32 = AtomicU32::new(1);
 static RECENTER_UNTIL_MS: AtomicU64 = AtomicU64::new(0);
+static GLANCE_DIR: std::sync::atomic::AtomicI32 = std::sync::atomic::AtomicI32::new(0); // -1=left, 0=fwd, 1=right, 2=back
+static REV_ACTIVE: AtomicBool = AtomicBool::new(false);
+static GLANCE_SMOOTH_BITS: AtomicU32 = AtomicU32::new(0);
 
 static STEER_SMOOTH_BITS: AtomicU32 = AtomicU32::new(0);
 static HAS_SMOOTH_H: AtomicBool = AtomicBool::new(false);
@@ -143,6 +146,11 @@ pub fn set_fp_dynamics(v_fwd: f32, v_lat: f32, yaw_rate: f32, gas: f32, brake: f
     FP_YAW_BITS.store(yaw_rate.to_bits(), Relaxed);
     FP_GAS_BITS.store(gas.to_bits(), Relaxed);
     FP_BRAKE_BITS.store(brake.to_bits(), Relaxed);
+}
+
+pub fn set_glance_and_reverse(glance_dir: i32, reverse_cam: bool) {
+    GLANCE_DIR.store(glance_dir, Relaxed);
+    REV_ACTIVE.store(reverse_cam, Relaxed);
 }
 
 pub fn is_hooked() -> bool {
@@ -335,7 +343,15 @@ unsafe extern "C" fn hook_cam_update(ac: *mut u8, flag: u64) {
         let forward_dot = fwd_x * vel_x + fwd_y * vel_y;
 
         let mut target_h = car_h;
-        if speed > 8.0 && forward_dot > 4.0 {
+        let glance = GLANCE_DIR.load(Relaxed);
+        let auto_rev = cfg.auto_reverse_cam && REV_ACTIVE.load(Relaxed);
+        if glance == 2 || auto_rev {
+            target_h = wrap_angle(car_h + std::f32::consts::PI);
+        } else if glance == -1 {
+            target_h = wrap_angle(car_h + 1.25);
+        } else if glance == 1 {
+            target_h = wrap_angle(car_h - 1.25);
+        } else if speed > 8.0 && forward_dot > 4.0 {
             let fwd_ratio = (forward_dot / speed).clamp(0.0, 1.0);
             let max_blend = match cfg.cam_mode {
                 CameraFollowMode::Chase => 0.12,
@@ -468,11 +484,31 @@ unsafe extern "C" fn on_cam_finalize(cam: *mut u8, focal: *mut f32) {
             0.0
         };
 
-        // 1. Smooth look-ahead into turns & drift slip
-        let target_yaw = ((-steer * 0.22) + drift_slip * 0.36) * spd_t * scale;
+        // 1. Smooth look-ahead into turns & drift slip (or bindable cockpit glance / reverse cam)
+        let glance = GLANCE_DIR.load(Relaxed);
+        let auto_rev = cfg.auto_reverse_cam && REV_ACTIVE.load(Relaxed);
+        let glance_target = if glance == 2 || auto_rev {
+            std::f32::consts::PI
+        } else if glance == -1 {
+            1.26
+        } else if glance == 1 {
+            -1.26
+        } else {
+            0.0
+        };
+        let prev_g = f32::from_bits(GLANCE_SMOOTH_BITS.load(Relaxed));
+        let glance_yaw = prev_g * 0.72 + glance_target * 0.28;
+        GLANCE_SMOOTH_BITS.store(glance_yaw.to_bits(), Relaxed);
+
+        let target_yaw = if glance_target.abs() > 0.1 {
+            0.0
+        } else {
+            ((-steer * 0.22) + drift_slip * 0.36) * spd_t * scale
+        };
         let prev_yaw = f32::from_bits(FP_YAW_OFF_BITS.load(Relaxed));
         let yaw_off = (prev_yaw * 0.88 + target_yaw * 0.12).clamp(-0.42, 0.42);
         FP_YAW_OFF_BITS.store(yaw_off.to_bits(), Relaxed);
+        let total_yaw = yaw_off + glance_yaw;
 
         // 2. Cornering G-force head roll
         let target_roll = (-yaw_rate * 0.045 * spd_t * scale).clamp(-0.075, 0.075);
@@ -491,8 +527,8 @@ unsafe extern "C" fn on_cam_finalize(cam: *mut u8, focal: *mut f32) {
         let sway = prev_sway * 0.90 + target_sway * 0.10;
         FP_SWAY_OFF_BITS.store(sway.to_bits(), Relaxed);
 
-        let new_fwd = norm3(rot_axis(fwd, up, yaw_off));
-        let right_yawed = norm3(rot_axis(right, up, yaw_off));
+        let new_fwd = norm3(rot_axis(fwd, up, total_yaw));
+        let right_yawed = norm3(rot_axis(right, up, total_yaw));
         let new_right = norm3(rot_axis(right_yawed, new_fwd, roll_off));
         let new_up = norm3(rot_axis(up, new_fwd, roll_off));
         let target_sy = current_seat_y();
