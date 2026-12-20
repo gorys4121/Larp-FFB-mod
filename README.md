@@ -1,4 +1,4 @@
-# WheelFFB (v3.0.0)
+# WheelFFB (v3.1.0)
 
 Universal DirectInput steering wheel, multi-device pedal/H-shifter, physics Force Feedback, realistic clutch/gearbox, dynamic camera (including First-Person cockpit DriveCam with per-vehicle presets), and telemetry HUD mod (`WheelFFB.asi`) for game (`1.0.2.1` on `vodka` / `larp`).
 
@@ -40,6 +40,8 @@ Universal DirectInput steering wheel, multi-device pedal/H-shifter, physics Forc
   - **Clean Assetto-Style Drift Mode** (`Off` / `Street` / `Pro` / `Angle King`) — quick-ratio steering, velocity slip-angle counter-steer stabilizer via the direct steering hook, and automatic `75 ms` clutch-kick initiation (no broken `CWheel` friction hacks or auto-handbrake).
   - **Directional Crash / Curb-Slam Kick** & **Simulated Tire Temps / Heat-Fade** (blue cold → green optimal → amber hot → red overheated, hollow flashing red for flat/burst tires).
   - **Shareable Setup Codes** (`WFFB1:...` via `WheelFFB_setup.txt`), **25 Hz CSV Telemetry Logger** (`WheelFFB_telemetry.csv`), and **Opt-In GitHub Update Check** (`F8 -> Check for Updates`).
+  - **SimHub UDP Telemetry Exporter** (`F8 -> HUD & Speedometer`): native 324-byte Forza Horizon 5 "Data Out" stream (`127.0.0.1:9999` default, ~62.5 Hz) for ShakeIt Wind, Bass Shakers, and external dashboards — uses real computed lateral slip ratio & slip angle and silences cleanly when paused/on-foot.
+  - **FFB Smoothing, Manual Ignition & Dynamic Keyboard Hook**: temporal low-pass FFB smoothing (`0–95%`), **Manual Ignition Only** + **Keep Engine On Exit** toggles, **Clear All Bindings**, **D-Pad / POV Button Binding**, **Gamepad Auto-Filter**, **Auto Reverse Toggle** bind, and **dynamic `WH_KEYBOARD_LL` hook** (active only while `F8` is open).
 
 ### Physics-Based Force Feedback
 - **Progressive Steering-Rack & Drift Counter-Steer**: Speed-weighted self-centering, front-axle lateral slip & load transfer (including trail-braking front bite), understeer washout lightening, and smooth slip-angle counter-steer during drifts.
@@ -74,11 +76,12 @@ Universal DirectInput steering wheel, multi-device pedal/H-shifter, physics Forc
   - `Drift + Apex`
   - `First Person` (dynamic cockpit DriveCam with auto-centering on vehicle entry, look-ahead, drift slip yaw, G-force roll/surge, dynamic speed FOV, binoculars/zoom compatibility, and `Seat Fore/Aft`, `Seat Height`, and `Dynamic FOV` sliders)
 - **Per-Vehicle First-Person Camera Presets**: Automatically recognizes each vehicle model you enter and smoothly glides to your saved cockpit **FOV**, **Seat Fore/Aft**, and **Seat Height** (`WheelFFB.ini`). Adjust on the fly while seated (auto-saves per vehicle):
-  - **`[` / `]`**: Narrow / widen FOV
-  - **`Alt + Up` / `Alt + Down`**: Raise / lower seat height
-  - **`Alt + Right` / `Alt + Left`**: Move seat forward / back
-  - **`\`**: Reset current vehicle's FOV and seat position to defaults
-  - Also adjustable via **F8 -> Camera & HUD** (`FP Base FOV (This Car)`, `FP Seat Fore / Aft`, and `FP Seat Height`), with saved car presets preserved on Reset to Defaults.
+  - **`Numpad 5`**: Toggle First-Person camera (works **in-car and on-foot**)
+  - **`[` / `]`** or **`Numpad -` / `Numpad +`**: Narrow / widen FOV
+  - **`Alt + Up` / `Alt + Down`** or **`Numpad 8` / `Numpad 2`**: Raise / lower seat height
+  - **`Alt + Right` / `Alt + Left`** or **`Numpad 6` / `Numpad 4`**: Move seat forward / back
+  - **`\`** or **`Numpad *`**: Reset current vehicle's FOV and seat position to defaults
+  - Also adjustable via **F8 -> Camera** (`FP Base FOV (This Car)`, `FP Seat Fore / Aft`, and `FP Seat Height`), with saved car presets preserved on Reset to Defaults.
 - **GTA-Style `F8` Menu**: Compact double-buffered side panel (`Up/Down` navigate, `Left/Right` adjust, `Enter` select, `Backspace/Esc` back, `Del` clear binding/reset car preset) with `WH_KEYBOARD_LL` game-key locking while open.
 - **Bottom-Right Sim HUD**: Gear indicator, `KM/H` / `MPH` speedometer, segmented RPM bar with shift-light flash (`>= 88%`), `CRU`/`LIM` status, **Pedal & FFB clipping bars**, **4-corner Tire Grip/Slip indicators**, and live **G-Force ball**.
 
@@ -86,10 +89,11 @@ Universal DirectInput steering wheel, multi-device pedal/H-shifter, physics Forc
 
 ## Installation
 
-1. Download **`WheelFFB-v3.0.0.zip`** from Releases.
+1. Download **`WheelFFB-v3.1.0.zip`** from Releases.
 2. Extract **`WheelFFB.asi`** and **`WheelFFB.ini`** into your runner's `mods\` folder (e.g. `vodka_bin\mods\`).
 3. Ensure `LARP_NO_MODS=0` (and `LARP_VEHICLE_AUTO_CENTER=auto` for Chase/Drift Apex camera) in your launcher `.cmd`.
 4. Press **`F8`** in-game to open the settings menu, bind your wheel/pedals/shifter, and click **Save Config (WheelFFB.ini)**.
+5. *(Optional) SimHub Setup*: Enable **SimHub UDP Telemetry** in `F8 -> HUD & Speedometer` (default port `9999`), open SimHub, select **Forza Horizon 5**, and set its UDP telemetry port to match (`9999`).
 
 ---
 
@@ -107,7 +111,7 @@ Output DLL is at `target/release/WheelFFB.dll` — rename to `WheelFFB.asi`.
 
 ## Credits
 
-- **[@kingdroids66](https://github.com/kingdroids66)** — Map/Pause isolation, live Wheel & FFB toggle, FP auto-center & Center View bind, per-vehicle FP camera presets, and binoculars/steering stability fixes ([#7](https://github.com/gorys4121/Larp-FFB-mod/pull/7)).
+- **[@kingdroids66](https://github.com/kingdroids66)** — Map/Pause isolation, live Wheel & FFB toggle, FP auto-center & Center View bind, per-vehicle FP camera presets, and binoculars/steering stability fixes ([#7](https://github.com/gorys4121/Larp-FFB-mod/pull/7)), plus SimHub FH5 UDP telemetry bridge, FFB smoothing, manual ignition/keep-engine-on-exit, D-Pad binding, gamepad filter, Clear All Bindings, Numpad camera hotkeys, single-owner view-mode state machine, and dynamic keyboard hook ([#11](https://github.com/gorys4121/Larp-FFB-mod/pull/11)).
 - **[kipavy/gta6-wheel](https://github.com/kipavy/gta6-wheel)** (`GPL-3.0-or-later`) — Research for the exact `vehicle -> drivetrain -> gearbox` ECS link (`comp 0x32`), direct steering hook (`0x0513_5CA0`), vehicle lock/mass offsets, cabin steering wheel animation call site (`0x03D0_0CA0`), freewheel coast-trigger approach, and FFB safety guard concept.
 - **[maruyamajin/wheel-bridge](https://github.com/maruyamajin/wheel-bridge)** (`GPL-3.0-or-later`) — MOZA serial shift-LED protocol (crediting Monocoque & Boxflat) and FFB safety guard concept.
 - **[jackonick/Manual-6](https://github.com/jackonick/Manual-6)** (`GPL-3.0-or-later`) — Base gearbox hook (`0x0519_9c60`) and transmission offsets.
