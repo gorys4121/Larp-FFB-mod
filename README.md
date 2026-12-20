@@ -79,10 +79,15 @@ All camera and cockpit hotkeys use the Numpad so they don't collide with Vodka's
 3. Effects automatically quiet down when you exit a vehicle, stall the engine, or pause the game.
 =======
 - **Per-Vehicle First-Person Camera Presets**: Automatically recognizes each vehicle model you enter and smoothly glides to your saved cockpit **FOV**, **Seat Fore/Aft**, and **Seat Height** (`WheelFFB.ini`). Adjust on the fly while seated (auto-saves per vehicle):
-  - **`[` / `]`**: Narrow / widen FOV
-  - **`Alt + Up` / `Alt + Down`**: Raise / lower seat height
-  - **`Alt + Right` / `Alt + Left`**: Move seat forward / back
-  - **`\`**: Reset current vehicle's FOV and seat position to defaults
+  
+| Action | Key | Notes |
+| :--- | :--- | :--- |
+| **Toggle First / Third Person** | `Numpad 5` | Works seamlessly **both on foot and in-car**; stays synced with `F8` & `F7` |
+| **Seat Up / Down** | `Numpad 8` / `Numpad 2` | Smoothly adjusts cockpit height; auto-saves per vehicle model |
+| **Seat Forward / Back** | `Numpad 6` / `Numpad 4` | Smoothly adjusts cockpit fore/aft; auto-saves per vehicle model |
+| **FOV Narrow / Widen / Reset** | `Numpad -` / `Numpad +` / `Numpad *` | Per-vehicle cockpit Base FOV (`60%–160%`); `Numpad *` resets current car |
+
+*Tip: You can also bind a physical **Center View** button on your steering wheel under `F8 > Device Bindings` to snap your cockpit or chase camera straight ahead at any time.*
   - Also adjustable via **F8 -> Camera & HUD** (`FP Base FOV (This Car)`, `FP Seat Fore / Aft`, and `FP Seat Height`), with saved car presets preserved on Reset to Defaults.
 - **GTA-Style `F8` Menu**: Compact double-buffered side panel (`Up/Down` navigate, `Left/Right` adjust, `Enter` select, `Backspace/Esc` back, `Del` clear binding/reset car preset) with `WH_KEYBOARD_LL` game-key locking while open.
 - **Bottom-Right Sim HUD**: Gear indicator, `KM/H` / `MPH` speedometer, segmented RPM bar with shift-light flash (`>= 88%`), `CRU`/`LIM` status, **Pedal & FFB clipping bars**, **4-corner Tire Grip/Slip indicators**, and live **G-Force ball**.
