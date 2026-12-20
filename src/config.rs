@@ -189,6 +189,11 @@ pub struct Config {
     pub ffb_invert: bool,
     pub ffb_soft_clip: bool,
     pub ffb_safety: bool,
+    pub ffb_smoothing: f32,
+    pub simhub_enabled: bool,
+    pub simhub_port: u16,
+    pub manual_ignition_only: bool,
+    pub keep_engine_on_exit: bool,
     pub direct_steer: bool,
     pub auto_lock: bool,
     pub mass_weight: bool,
@@ -283,6 +288,7 @@ pub struct Config {
     pub bind_look_back: Option<ButtonBind>,
     pub bind_zone_a: Option<ButtonBind>,
     pub bind_zone_b: Option<ButtonBind>,
+    pub bind_auto_reverse: Option<ButtonBind>,
     pub calib_gas: Option<(i32, i32, f32)>,
     pub calib_brake: Option<(i32, i32, f32)>,
     pub calib_clutch: Option<(i32, i32, f32)>,
@@ -309,6 +315,11 @@ impl Default for Config {
             ffb_invert: false,
             ffb_soft_clip: true,
             ffb_safety: true,
+            ffb_smoothing: 0.15,
+            simhub_enabled: false,
+            simhub_port: 9999,
+            manual_ignition_only: false,
+            keep_engine_on_exit: false,
             direct_steer: true,
             auto_lock: true,
             mass_weight: true,
@@ -401,6 +412,7 @@ impl Default for Config {
             bind_look_back: None,
             bind_zone_a: None,
             bind_zone_b: None,
+            bind_auto_reverse: None,
             calib_gas: None,
             calib_brake: None,
             calib_clutch: None,
@@ -496,6 +508,11 @@ pub fn load_from_dir(dir: PathBuf) -> Config {
                 "ffb_invert" => cfg.ffb_invert = matches!(v, "1" | "true" | "on"),
                 "ffb_soft_clip" => cfg.ffb_soft_clip = matches!(v, "1" | "true" | "on"),
                 "ffb_safety" => cfg.ffb_safety = matches!(v, "1" | "true" | "on"),
+                "ffb_smoothing" => if let Ok(n) = v.parse::<f32>() { cfg.ffb_smoothing = n.clamp(0.0, 0.95); },
+                "simhub_enabled" => cfg.simhub_enabled = matches!(v, "1" | "true" | "on"),
+                "simhub_port" => if let Ok(n) = v.parse::<u16>() { cfg.simhub_port = if n == 0 { 9999 } else { n }; },
+                "manual_ignition_only" => cfg.manual_ignition_only = matches!(v, "1" | "true" | "on"),
+                "keep_engine_on_exit" => cfg.keep_engine_on_exit = matches!(v, "1" | "true" | "on"),
                 "direct_steer" => cfg.direct_steer = matches!(v, "1" | "true" | "on"),
                 "auto_lock" => cfg.auto_lock = matches!(v, "1" | "true" | "on"),
                 "mass_weight" => cfg.mass_weight = matches!(v, "1" | "true" | "on"),
@@ -588,6 +605,7 @@ pub fn load_from_dir(dir: PathBuf) -> Config {
                 "bind_look_back" => cfg.bind_look_back = ButtonBind::parse_ini(v),
                 "bind_zone_a" => cfg.bind_zone_a = ButtonBind::parse_ini(v),
                 "bind_zone_b" => cfg.bind_zone_b = ButtonBind::parse_ini(v),
+                "bind_auto_reverse" => cfg.bind_auto_reverse = ButtonBind::parse_ini(v),
                 "calib_gas" => cfg.calib_gas = parse_calib(v),
                 "calib_brake" => cfg.calib_brake = parse_calib(v),
                 "calib_clutch" => cfg.calib_clutch = parse_calib(v),
@@ -711,6 +729,11 @@ pub fn save_config(cfg: &Config) {
          ffb_invert={}\n\
          ffb_soft_clip={}\n\
          ffb_safety={}\n\
+         ffb_smoothing={:.2}\n\
+         simhub_enabled={}\n\
+         simhub_port={}\n\
+         manual_ignition_only={}\n\
+         keep_engine_on_exit={}\n\
          direct_steer={}\n\
          auto_lock={}\n\
          mass_weight={}\n\
@@ -803,6 +826,7 @@ pub fn save_config(cfg: &Config) {
          bind_look_back={}\n\
          bind_zone_a={}\n\
          bind_zone_b={}\n\
+         bind_auto_reverse={}\n\
          calib_gas={}\n\
          calib_brake={}\n\
          calib_clutch={}\n\
@@ -826,6 +850,11 @@ pub fn save_config(cfg: &Config) {
         u8::from(cfg.ffb_invert),
         u8::from(cfg.ffb_soft_clip),
         u8::from(cfg.ffb_safety),
+        cfg.ffb_smoothing,
+        u8::from(cfg.simhub_enabled),
+        cfg.simhub_port,
+        u8::from(cfg.manual_ignition_only),
+        u8::from(cfg.keep_engine_on_exit),
         u8::from(cfg.direct_steer),
         u8::from(cfg.auto_lock),
         u8::from(cfg.mass_weight),
@@ -918,6 +947,7 @@ pub fn save_config(cfg: &Config) {
         fmt_btn(cfg.bind_look_back),
         fmt_btn(cfg.bind_zone_a),
         fmt_btn(cfg.bind_zone_b),
+        fmt_btn(cfg.bind_auto_reverse),
         fmt_calib(cfg.calib_gas),
         fmt_calib(cfg.calib_brake),
         fmt_calib(cfg.calib_clutch),

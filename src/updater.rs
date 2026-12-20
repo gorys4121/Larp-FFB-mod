@@ -5,7 +5,7 @@ use std::ffi::c_void;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 
-pub const CURRENT_VERSION: &str = "3.0.0";
+pub const CURRENT_VERSION: &str = "3.1.0";
 pub static STATUS: Mutex<String> = Mutex::new(String::new());
 static CHECKING: AtomicBool = AtomicBool::new(false);
 
@@ -53,7 +53,7 @@ fn extract_tag(json: &str) -> Option<String> {
 fn fetch_latest_tag() -> Option<String> {
     const WINHTTP_FLAG_SECURE: u32 = 0x0080_0000;
     const INTERNET_DEFAULT_HTTPS_PORT: u16 = 443;
-    let ua = wide("WheelFFB/3.0.0");
+    let ua = wide("WheelFFB/3.1.0");
     let host = wide("api.github.com");
     let verb = wide("GET");
     let path = wide("/repos/gorys4121/Larp-FFB-mod/releases/latest");

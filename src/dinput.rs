@@ -2,7 +2,7 @@
 
 use std::ffi::c_void;
 use std::mem::offset_of;
-use std::sync::{Mutex, OnceLock};
+use std::sync::Mutex;
 
 use windows::Win32::Devices::HumanInterfaceDevice::{
     DI_FFNOMINALMAX, DI8DEVCLASS_GAMECTRL, DICONDITION, DICONSTANTFORCE, DIDATAFORMAT,
@@ -66,6 +66,7 @@ pub enum LearnTarget {
     LookBack,
     ZoneSetA,
     ZoneSetB,
+    AutoReverse,
     Gear(usize), // 0 = R, 1..=6 = 1..6
 }
 
@@ -75,14 +76,30 @@ impl LearnTarget {
     }
 }
 
+pub const POV_BTN_BASE: usize = 128; // 128=Up, 129=Right, 130=Down, 131=Left
+
 pub struct LearnState {
     pub target: LearnTarget,
     pub baseline_axes: [[i32; 8]; MAX_DEVS],
-    pub baseline_btns: [[bool; 128]; MAX_DEVS],
+    pub baseline_btns: [[bool; 132]; MAX_DEVS],
+}
+
+#[inline]
+fn pov_dir_down(pov: u32, dir: usize) -> bool {
+    if (pov & 0xFFFF) == 0xFFFF || pov > 36000 {
+        return false;
+    }
+    match dir {
+        0 => pov <= 4500 || pov >= 31500,    // Up
+        1 => (4500..=13500).contains(&pov),  // Right
+        2 => (13500..=22500).contains(&pov), // Down
+        3 => (22500..=31500).contains(&pov), // Left
+        _ => false,
+    }
 }
 
 pub static LEARN_MODE: Mutex<Option<LearnState>> = Mutex::new(None);
-pub static DEV_NAMES: OnceLock<Vec<String>> = OnceLock::new();
+pub static DEV_NAMES: Mutex<Vec<String>> = Mutex::new(Vec::new());
 
 #[derive(Clone, Copy)]
 pub enum PedalCalib {
@@ -99,6 +116,7 @@ pub struct InputDevice {
     pub x_range: (i32, i32),
     pub axis_ranges: [(i32, i32); 8],
     pub state: DIJOYSTATE2,
+    pub poll_ok: bool,
     pub pedal_calib: PedalCalib,
     pub fail_count: u32,
 }
@@ -262,6 +280,18 @@ unsafe extern "system" fn enum_cb(inst: *mut DIDEVICEINSTANCEW, pv: *mut c_void)
     } else {
         20
     };
+    let is_gamepad = lower.contains("xbox")
+        || lower.contains("xinput")
+        || lower.contains("wireless controller")
+        || lower.contains("dualsense")
+        || lower.contains("dualshock")
+        || lower.contains("gamepad")
+        || lower.contains("8bitdo")
+        || lower.contains("switch pro");
+    if score < 40 && is_gamepad {
+        crate::log_msg(&format!("dinput: skipping standard gamepad '{name}'"));
+        return DIENUM_CONTINUE;
+    }
     list.push(EnumItem {
         guid: inst.guidInstance,
         name,
@@ -526,13 +556,16 @@ pub fn init_devices() -> Vec<InputDevice> {
             x_range,
             axis_ranges,
             state: DIJOYSTATE2::default(),
+            poll_ok: false,
             pedal_calib: PedalCalib::Uncalibrated,
             fail_count: 0,
         });
     }
     // Ensure hardware-confirmed FFB wheel is always devs[0].
     out.sort_by_key(|d| !d.has_ffb);
-    let _ = DEV_NAMES.set(out.iter().map(|d| d.name.clone()).collect());
+    if let Ok(mut names) = DEV_NAMES.lock() {
+        *names = out.iter().map(|d| d.name.clone()).collect();
+    }
     out
 }
 
@@ -550,8 +583,10 @@ pub fn poll_all(
         };
         if poll_res.is_ok() && read_res.is_ok() {
             d.state = st;
+            d.poll_ok = true;
             d.fail_count = 0;
         } else {
+            d.poll_ok = false;
             d.fail_count = d.fail_count.saturating_add(1);
             if !LOG_POLL_ERR.swap(true, std::sync::atomic::Ordering::Relaxed) {
                 crate::log_msg(&format!(
@@ -579,6 +614,7 @@ pub fn check_learn_mode(devs: &[InputDevice]) -> Option<(LearnTarget, Option<Axi
     let check_btn = !learn.target.is_axis();
     if check_axis {
         for (di, d) in devs.iter().enumerate().take(MAX_DEVS) {
+            if !d.poll_ok { continue; }
             for (ai, &ax) in AxisId::ALL.iter().enumerate() {
                 let cur = axis_raw(&d.state, ax);
                 let base = learn.baseline_axes[di][ai];
@@ -595,9 +631,19 @@ pub fn check_learn_mode(devs: &[InputDevice]) -> Option<(LearnTarget, Option<Axi
     }
     if check_btn {
         for (di, d) in devs.iter().enumerate().take(MAX_DEVS) {
+            if !d.poll_ok { continue; }
             for (bi, &b) in d.state.rgbButtons.iter().enumerate() {
                 let down = (b & 0x80) != 0;
                 if down && !learn.baseline_btns[di][bi] {
+                    let target = learn.target;
+                    *guard = None;
+                    return Some((target, None, Some(ButtonBind { dev: di, btn: bi })));
+                }
+            }
+            let pov = d.state.rgdwPOV[0];
+            for dir in 0..4 {
+                let bi = POV_BTN_BASE + dir;
+                if pov_dir_down(pov, dir) && !learn.baseline_btns[di][bi] {
                     let target = learn.target;
                     *guard = None;
                     return Some((target, None, Some(ButtonBind { dev: di, btn: bi })));
@@ -610,13 +656,17 @@ pub fn check_learn_mode(devs: &[InputDevice]) -> Option<(LearnTarget, Option<Axi
 
 pub fn start_learn(target: LearnTarget, devs: &[InputDevice]) {
     let mut baseline_axes = [[0i32; 8]; MAX_DEVS];
-    let mut baseline_btns = [[false; 128]; MAX_DEVS];
+    let mut baseline_btns = [[false; 132]; MAX_DEVS];
     for (di, d) in devs.iter().enumerate().take(MAX_DEVS) {
         for (ai, &ax) in AxisId::ALL.iter().enumerate() {
             baseline_axes[di][ai] = axis_raw(&d.state, ax);
         }
         for (bi, &b) in d.state.rgbButtons.iter().enumerate() {
             baseline_btns[di][bi] = (b & 0x80) != 0;
+        }
+        let pov = d.state.rgdwPOV[0];
+        for dir in 0..4 {
+            baseline_btns[di][POV_BTN_BASE + dir] = pov_dir_down(pov, dir);
         }
     }
     if let Ok(mut g) = LEARN_MODE.lock() {
@@ -629,7 +679,7 @@ pub fn start_learn(target: LearnTarget, devs: &[InputDevice]) {
 }
 
 pub fn read_bound_steer(devs: &[InputDevice], bind: AxisBind) -> f32 {
-    let Some(d) = devs.get(bind.dev) else { return 0.0 };
+    let Some(d) = devs.get(bind.dev).filter(|d| d.poll_ok) else { return 0.0 };
     let (lo, hi) = d.axis_ranges[bind.axis as usize];
     let raw = axis_raw(&d.state, bind.axis).clamp(lo, hi) as f32;
     let mid = (lo as f32 + hi as f32) * 0.5;
@@ -647,7 +697,7 @@ pub fn read_bound_pedal_calib(
     bind: AxisBind,
     calib: Option<(i32, i32, f32)>,
 ) -> f32 {
-    let Some(d) = devs.get(bind.dev) else { return 0.0 };
+    let Some(d) = devs.get(bind.dev).filter(|d| d.poll_ok) else { return 0.0 };
     if let Some((rest, full, dz)) = calib {
         let span = (full - rest) as f32;
         if span.abs() > 100.0 {
@@ -669,9 +719,11 @@ pub fn read_bound_pedal_calib(
 }
 
 pub fn read_bound_button(devs: &[InputDevice], bind: ButtonBind) -> bool {
-    devs.get(bind.dev)
-        .and_then(|d| d.state.rgbButtons.get(bind.btn))
-        .is_some_and(|&b| (b & 0x80) != 0)
+    let Some(d) = devs.get(bind.dev).filter(|d| d.poll_ok) else { return false };
+    if (POV_BTN_BASE..POV_BTN_BASE + 4).contains(&bind.btn) {
+        return pov_dir_down(d.state.rgdwPOV[0], bind.btn - POV_BTN_BASE);
+    }
+    d.state.rgbButtons.get(bind.btn).is_some_and(|&b| (b & 0x80) != 0)
 }
 
 /// Summarizes currently pressed buttons and moved axes across all DirectInput devices for the F8 Input Tester.
@@ -852,11 +904,7 @@ fn update_periodic(fx: &Option<IDirectInputEffect>, magnitude: u32, period_us: u
         lpvTypeSpecificParams: (&mut per as *mut DIPERIODIC).cast(),
         ..Default::default()
     };
-    let flags = if magnitude > 0 {
-        DIEP_TYPESPECIFICPARAMS | DIEP_START
-    } else {
-        DIEP_TYPESPECIFICPARAMS | DIEP_NORESTART
-    };
+    let flags = DIEP_TYPESPECIFICPARAMS | DIEP_NORESTART;
     let _ = unsafe { fx.SetParameters(&mut eff, flags) };
 }
 

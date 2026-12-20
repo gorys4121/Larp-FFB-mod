@@ -16,6 +16,7 @@ mod i18n;
 mod leds;
 mod safety;
 mod sfx;
+mod simhub;
 mod steering;
 mod updater;
 mod wheel_anim;
@@ -353,6 +354,8 @@ fn resolve_addrs(base: usize, size: usize) -> Option<Addrs> {
 unsafe extern "C" fn hook_set_left_stick(io_pad: *mut u8) {
     let orig: unsafe extern "C" fn(*mut u8) = unsafe { std::mem::transmute(ORIG_SET_LEFT_STICK) };
     unsafe { orig(io_pad) };
+    let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+    camera::tick_view_mode();
     let cmd = gearbox::take_engine_cmd();
     if cmd != 0 && DRIVING_ACTIVE.load(Ordering::Relaxed) {
         let veh = CUR_VEH_PTR.load(Ordering::Relaxed);
@@ -429,6 +432,7 @@ unsafe extern "C" fn hook_set_left_stick(io_pad: *mut u8) {
             }
         }
     }
+    }));
 }
 
 fn install_left_stick_hook(target: usize) {
@@ -885,6 +889,7 @@ fn apply_learn_result(cfg: &mut Config, target: LearnTarget, ax: Option<config::
         LearnTarget::LookBack => if let Some(b) = btn { cfg.bind_look_back = Some(b); },
         LearnTarget::ZoneSetA => if let Some(b) = btn { cfg.bind_zone_a = Some(b); },
         LearnTarget::ZoneSetB => if let Some(b) = btn { cfg.bind_zone_b = Some(b); },
+        LearnTarget::AutoReverse => if let Some(b) = btn { cfg.bind_auto_reverse = Some(b); },
         LearnTarget::Gear(idx) => if let Some(b) = btn && idx < 7 { cfg.bind_gears[idx] = Some(b); },
     }
 }
@@ -1011,6 +1016,19 @@ fn worker() {
     let mut crash_kick = 0.0f32;
     let mut ffb_smooth = 0.0f32;
     let mut safety_filter = safety::FfbSafety::new();
+    let mut simhub_bridge = simhub::SimHubBridge::new(init_cfg.simhub_port);
+    let mut cf_out_smooth = 0.0f32;
+    let mut last_ffb_ts = std::time::Instant::now();
+    let mut prev_starter = false;
+    let mut prev_auto_rev = false;
+    let mut prev_np5 = false;
+    let mut prev_np8 = false;
+    let mut prev_np2 = false;
+    let mut prev_np6 = false;
+    let mut prev_np4 = false;
+    let mut prev_np_sub = false;
+    let mut prev_np_add = false;
+    let mut prev_np_mul = false;
     let mut ffb_hist_tick: u32 = 0;
     let mut prev_up = false;
     let mut prev_down = false;
@@ -1189,9 +1207,10 @@ fn worker() {
                 .unwrap_or_else(|_| "(no log yet)".to_owned());
             let report = format!(
                 "=== WheelFFB Diagnostics Report ===\n\
-                 Version: 3.0.0\n\
+                 Version: 3.1.0\n\
                  Language: {} (resolved: {})\n\
                  Hooks: gearbox={} exact_link={} direct_steer={} cabin_wheel={} camera={}\n\
+                 SimHub: enabled={} port={} | FFB smoothing: {:.2}\n\
                  Vehicle: hash=0x{:016X} lock={:.1}deg mass={:.0}kg class={} is_boat={}\n\
                  Transmission: {} | realistic_clutch={} | bite={:.2} | freewheel={} | hill_hold={}\n\
                  Pedal Calib: gas={:?} brake={:?} clutch={:?}\n\
@@ -1204,6 +1223,9 @@ fn worker() {
                 steering::is_hooked(),
                 wheel_anim::is_hooked(),
                 camera::is_hooked(),
+                cfg.simhub_enabled,
+                cfg.simhub_port,
+                cfg.ffb_smoothing,
                 telem.model_hash,
                 gearbox::player_lock_deg(),
                 gearbox::player_mass_kg(),
@@ -1333,7 +1355,22 @@ fn worker() {
             clutch = 1.0;
         }
         let starter_now = cfg.bind_starter.is_some_and(|b| dinput::read_bound_button(&devs, b));
+        if starter_now && !prev_starter && telem.valid {
+            gearbox::toggle_manual_engine();
+        }
+        prev_starter = starter_now;
         gearbox::set_starter_held(starter_now);
+        let auto_rev_now = cfg.bind_auto_reverse.is_some_and(|b| dinput::read_bound_button(&devs, b));
+        if auto_rev_now && !prev_auto_rev && telem.valid {
+            config::update_config(|c| {
+                c.transmission = match c.transmission {
+                    config::TransmissionMode::Automatic => config::TransmissionMode::Sequential,
+                    config::TransmissionMode::Sequential => config::TransmissionMode::Automatic,
+                    config::TransmissionMode::HShifter => config::TransmissionMode::Automatic,
+                };
+            });
+        }
+        prev_auto_rev = auto_rev_now;
         if telem.valid {
             let horn_now = cfg.bind_horn.is_some_and(|b| dinput::read_bound_button(&devs, b));
             PAD_HORN.store(horn_now, Ordering::Relaxed);
@@ -1773,35 +1810,59 @@ fn worker() {
             raw_steer,
         );
         camera::set_vehicle_model(if telem.valid { telem.model_hash } else { 0 });
+        // Numpad 5 toggles First-Person both in-car AND on-foot (ignored while F8 menu is open).
+        if !menu::MENU_OPEN.load(Ordering::Relaxed) {
+            let np5 = unsafe { GetAsyncKeyState(0x65) } < 0; // Numpad 5
+            if np5 && !prev_np5 {
+                camera::toggle_fp();
+            }
+            prev_np5 = np5;
+        } else {
+            prev_np5 = false;
+        }
         if telem.valid && !menu::MENU_OPEN.load(Ordering::Relaxed) {
             let fov_dec = unsafe { GetAsyncKeyState(0xDB) } < 0; // [
             let fov_inc = unsafe { GetAsyncKeyState(0xDD) } < 0; // ]
             let fov_rst = unsafe { GetAsyncKeyState(0xDC) } < 0; // \
-            if fov_dec && !prev_fov_dec {
+            let np_sub = unsafe { GetAsyncKeyState(0x6D) } < 0; // Numpad -
+            let np_add = unsafe { GetAsyncKeyState(0x6B) } < 0; // Numpad +
+            let np_mul = unsafe { GetAsyncKeyState(0x6A) } < 0; // Numpad *
+            if (fov_dec && !prev_fov_dec) || (np_sub && !prev_np_sub) {
                 camera::adjust_current_fov(-0.02);
             }
-            if fov_inc && !prev_fov_inc {
+            if (fov_inc && !prev_fov_inc) || (np_add && !prev_np_add) {
                 camera::adjust_current_fov(0.02);
             }
-            if fov_rst && !prev_fov_rst {
+            if (fov_rst && !prev_fov_rst) || (np_mul && !prev_np_mul) {
                 camera::reset_current_fov();
             }
             prev_fov_dec = fov_dec;
             prev_fov_inc = fov_inc;
             prev_fov_rst = fov_rst;
+            prev_np_sub = np_sub;
+            prev_np_add = np_add;
+            prev_np_mul = np_mul;
             let alt = unsafe { GetAsyncKeyState(0x12) } < 0; // Alt
             let seat_up = alt && unsafe { GetAsyncKeyState(0x26) } < 0; // Alt + Up
             let seat_dn = alt && unsafe { GetAsyncKeyState(0x28) } < 0; // Alt + Down
             let seat_fw = alt && unsafe { GetAsyncKeyState(0x27) } < 0; // Alt + Right
             let seat_bk = alt && unsafe { GetAsyncKeyState(0x25) } < 0; // Alt + Left
-            if seat_up && !prev_seat_up { camera::adjust_current_seat_z(0.02); }
-            if seat_dn && !prev_seat_dn { camera::adjust_current_seat_z(-0.02); }
-            if seat_fw && !prev_seat_fw { camera::adjust_current_seat_y(0.02); }
-            if seat_bk && !prev_seat_bk { camera::adjust_current_seat_y(-0.02); }
+            let np8 = unsafe { GetAsyncKeyState(0x68) } < 0; // Numpad 8
+            let np2 = unsafe { GetAsyncKeyState(0x62) } < 0; // Numpad 2
+            let np6 = unsafe { GetAsyncKeyState(0x66) } < 0; // Numpad 6
+            let np4 = unsafe { GetAsyncKeyState(0x64) } < 0; // Numpad 4
+            if (seat_up && !prev_seat_up) || (np8 && !prev_np8) { camera::adjust_current_seat_z(0.02); }
+            if (seat_dn && !prev_seat_dn) || (np2 && !prev_np2) { camera::adjust_current_seat_z(-0.02); }
+            if (seat_fw && !prev_seat_fw) || (np6 && !prev_np6) { camera::adjust_current_seat_y(0.02); }
+            if (seat_bk && !prev_seat_bk) || (np4 && !prev_np4) { camera::adjust_current_seat_y(-0.02); }
             prev_seat_up = seat_up;
             prev_seat_dn = seat_dn;
             prev_seat_fw = seat_fw;
             prev_seat_bk = seat_bk;
+            prev_np8 = np8;
+            prev_np2 = np2;
+            prev_np6 = np6;
+            prev_np4 = np4;
         } else {
             prev_fov_dec = false;
             prev_fov_inc = false;
@@ -1810,6 +1871,13 @@ fn worker() {
             prev_seat_dn = false;
             prev_seat_fw = false;
             prev_seat_bk = false;
+            prev_np8 = false;
+            prev_np2 = false;
+            prev_np6 = false;
+            prev_np4 = false;
+            prev_np_sub = false;
+            prev_np_add = false;
+            prev_np_mul = false;
         }
         camera::set_fp_dynamics(telem.v_fwd, telem.v_lat, telem.yaw_rate, gas, brake);
         // Bindable cockpit glance (Left / Right / Back) + Auto Reverse Camera
@@ -2680,7 +2748,19 @@ fn worker() {
                 raw_steer,
                 shaped_cf_raw,
             );
-            let final_cf_norm = (shaped_cf * gain).clamp(-1.0, 1.0);
+            let now_ts = std::time::Instant::now();
+            let dt_ffb = now_ts.duration_since(last_ffb_ts).as_secs_f32().clamp(0.0005, 0.05);
+            last_ffb_ts = now_ts;
+            let smoothed_cf = if cfg.ffb_smoothing > 0.001 && telem.valid {
+                let tau = (cfg.ffb_smoothing.clamp(0.0, 0.95) * 0.09).max(0.001);
+                let alpha = (1.0 - (-dt_ffb / tau).exp()).clamp(0.02, 1.0);
+                cf_out_smooth += (shaped_cf - cf_out_smooth) * alpha;
+                cf_out_smooth
+            } else {
+                cf_out_smooth = shaped_cf;
+                shaped_cf
+            };
+            let final_cf_norm = (smoothed_cf * gain).clamp(-1.0, 1.0);
             menu::LIVE_FFB_BITS.store(final_cf_norm.to_bits(), Ordering::Relaxed);
             if telem.valid {
                 total_ffb_ticks = total_ffb_ticks.saturating_add(1);
@@ -2776,6 +2856,63 @@ fn worker() {
                 }
             }
 
+            // Optional SimHub UDP Telemetry (Forza Horizon 5 Data Out 324-byte packet, ~62.5 Hz).
+            // Uses real computed lateral slip ratio & slip angle (no raw wheel+0xBB4 enum or stuck skid=1.0).
+            if cfg.simhub_enabled {
+                simhub_bridge.set_port(cfg.simhub_port);
+                let paused = gearbox::is_sim_paused() || menu::MENU_OPEN.load(Ordering::Relaxed);
+                let mut sflags = 0u16;
+                if telem.valid && !paused {
+                    sflags |= simhub::FLAG_VALID;
+                }
+                if paused {
+                    sflags |= simhub::FLAG_PAUSED;
+                }
+                if gearbox::is_engine_off() {
+                    sflags |= simhub::FLAG_STALLED;
+                }
+                if telem.offroad.iter().any(|&x| x) {
+                    sflags |= simhub::FLAG_OFFROAD;
+                }
+                if telem.water.iter().any(|&x| x) {
+                    sflags |= simhub::FLAG_WATER;
+                }
+                let slip_lat = if speed > 1.5 { (telem.v_lat / speed).clamp(-1.5, 1.5) } else { 0.0 };
+                let slip_ang = if speed > 1.5 {
+                    telem.v_lat.atan2(telem.v_fwd.abs().max(1.0)).clamp(-1.5, 1.5)
+                } else {
+                    0.0
+                };
+                let hb_sr = if hb_analog_raw > 0.20 && speed > 1.5 { 1.0 } else { 0.0 };
+                let pkt = simhub::TelemetryPacket {
+                    flags: sflags,
+                    speed_ms: speed,
+                    v_fwd: telem.v_fwd,
+                    v_lat: telem.v_lat,
+                    yaw_rate: telem.yaw_rate,
+                    g_lon: f32::from_bits(menu::LIVE_G_LON_BITS.load(Ordering::Relaxed)),
+                    g_lat: f32::from_bits(menu::LIVE_G_LAT_BITS.load(Ordering::Relaxed)),
+                    steer: drift_steer,
+                    gas,
+                    brake,
+                    clutch,
+                    rpm: f32::from_bits(gearbox::SHOWN_RPM.load(Ordering::Relaxed)),
+                    max_rpm: f32::from_bits(gearbox::SHOWN_TOP_RPM.load(Ordering::Relaxed)),
+                    gear: gearbox::SHOWN_GEAR.load(Ordering::Relaxed),
+                    susp_comp: telem.susp_comp,
+                    slip_ratio: [
+                        (brake * 0.65).max(slip_lat.abs() * 0.55),
+                        (brake * 0.65).max(slip_lat.abs() * 0.55),
+                        slip_lat.abs().max(hb_sr),
+                        slip_lat.abs().max(hb_sr),
+                    ],
+                    slip_angle: [slip_ang * 0.6, slip_ang * 0.6, slip_ang, slip_ang],
+                    grounded: telem.grounded,
+                    model_hash: telem.model_hash,
+                };
+                simhub_bridge.maybe_send(&pkt);
+            }
+
             // Optional 25 Hz CSV Telemetry Logger (`WheelFFB_telemetry.csv`)
             if cfg.csv_log && telem.valid && ffb_hist_tick % 10 == 0 {
                 static CSV_START: std::sync::LazyLock<std::time::Instant> =
@@ -2860,7 +2997,7 @@ fn worker() {
             } else {
                 1.0
             };
-            let cf_total = (shaped_cf * heat_fade + kick_now).clamp(-1.0, 1.0);
+            let cf_total = (smoothed_cf * heat_fade + kick_now).clamp(-1.0, 1.0);
             let cf_i = polarity * (cf_total * gain * DI_FFNOMINALMAX as f32) as i32;
             let low_u = (extra_low * gain * DI_FFNOMINALMAX as f32).max(0.0) as u32;
             let high_u = (extra_high * gain * 0.85 * DI_FFNOMINALMAX as f32).max(0.0) as u32;
