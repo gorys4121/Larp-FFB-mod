@@ -60,12 +60,14 @@ static GAS_BITS: AtomicU32 = AtomicU32::new(0);
 static CLUTCH_BITS: AtomicU32 = AtomicU32::new(0);
 static H_GEAR_HELD: AtomicI32 = AtomicI32::new(-1); // -1 = neutral, 0 = R, 1..6 = 1..6
 static PENDING_SHIFT: AtomicI32 = AtomicI32::new(0);
+static SHIFT_THIS_TICK: AtomicBool = AtomicBool::new(false);
 
 static PLAYER: AtomicU64 = AtomicU64::new(0);
 static PLAYER_SEEN: AtomicU64 = AtomicU64::new(0);
 static LAST_TICK_MS: AtomicU64 = AtomicU64::new(0);
 static HELD_GEAR: AtomicI32 = AtomicI32::new(-1);
 static STALLED: AtomicBool = AtomicBool::new(false);
+static ENGINE_MANUALLY_OFF: AtomicBool = AtomicBool::new(false);
 static GRINDING: AtomicBool = AtomicBool::new(false);
 static CLUTCH_SEEN: AtomicBool = AtomicBool::new(false);
 static PREV_H_GEAR: AtomicI32 = AtomicI32::new(-1);
@@ -135,10 +137,12 @@ pub fn set_inputs(in_veh: bool, speed_ms: f32, gas: f32, clutch: f32, h_gear: i3
     if !in_veh {
         HELD_GEAR.store(-1, Relaxed);
         STALLED.store(false, Relaxed);
+        ENGINE_MANUALLY_OFF.store(false, Relaxed);
         CRANK_UNTIL_MS.store(0, Relaxed);
         ENGINE_CMD.store(0, Relaxed);
         GRINDING.store(false, Relaxed);
         BOG_SINCE_MS.store(0, Relaxed);
+        CREEP_ACTIVE.store(false, Relaxed);
         if was_in_veh {
             PLAYER.store(0, Relaxed);
             if let Ok(mut f) = FINDER.lock() {
@@ -161,6 +165,50 @@ pub fn is_hooked() -> bool {
 
 pub fn is_stalled() -> bool {
     STALLED.load(Relaxed)
+}
+
+pub fn is_manually_off() -> bool {
+    ENGINE_MANUALLY_OFF.load(Relaxed)
+}
+
+pub fn is_engine_off() -> bool {
+    STALLED.load(Relaxed) || ENGINE_MANUALLY_OFF.load(Relaxed)
+}
+
+pub fn toggle_manual_engine() {
+    if STALLED.load(Relaxed) || ENGINE_MANUALLY_OFF.load(Relaxed) {
+        let cfg = get_config();
+        let clutch = f32::from_bits(CLUTCH_BITS.load(Relaxed));
+        let h_neutral = cfg.transmission == TransmissionMode::HShifter
+            && (H_GEAR_HELD.load(Relaxed) < 0 || GRINDING.load(Relaxed));
+        let has_clutch = cfg.bind_clutch.is_some()
+            || cfg.bind_clutch_btn.is_some()
+            || CLUTCH_SEEN.load(Relaxed);
+        if cfg.transmission == TransmissionMode::Automatic
+            || !cfg.realistic_clutch
+            || !has_clutch
+            || clutch >= 0.45
+            || h_neutral
+        {
+            ENGINE_MANUALLY_OFF.store(false, Relaxed);
+            CRANK_UNTIL_MS.store(0, Relaxed);
+            set_stalled(false);
+        }
+        return;
+    }
+
+    let now_off = !ENGINE_MANUALLY_OFF.load(Relaxed);
+    ENGINE_MANUALLY_OFF.store(now_off, Relaxed);
+    if now_off {
+        CREEP_ACTIVE.store(false, Relaxed);
+        BOG_SINCE_MS.store(0, Relaxed);
+        SHOWN_RPM.store(0.0f32.to_bits(), Relaxed);
+        ENGINE_CMD.store(1, Relaxed);
+        crate::log_msg("gearbox: MANUAL ENGINE OFF");
+    } else {
+        ENGINE_CMD.store(2, Relaxed);
+        crate::log_msg("gearbox: MANUAL ENGINE ON");
+    }
 }
 
 pub fn is_grinding() -> bool {
@@ -208,8 +256,9 @@ impl Finder {
         let cost = if self.player == gearbox { 1 } else { NEEDED };
         let c = &mut self.candidates[at];
         c.2 = now;
+        let cap = if rt > 0.10 { NEEDED * 8 } else { NEEDED.saturating_sub(2) };
         c.1 = match gain {
-            g if g > 0 => (c.1 + g as u32).min(NEEDED * 8),
+            g if g > 0 => (c.1 + g as u32).min(cap),
             g if g < 0 => c.1.saturating_sub(cost),
             _ => c.1,
         };
@@ -219,7 +268,7 @@ impl Finder {
         if self.player == gearbox {
             return true;
         }
-        if self.player == 0 && score >= NEEDED && (rt > 0.08 || driver_active) {
+        if self.player == 0 && gain > 0 && score >= NEEDED && (rt > 0.08 || driver_active) {
             let best = self.candidates.iter().map(|c| c.1).max().unwrap_or(0);
             if score >= best {
                 self.player = gearbox;
@@ -287,6 +336,7 @@ fn pointer_ok(p: u64) -> bool {
 }
 
 unsafe extern "C" fn on_entry(regs: *mut Regs) {
+    let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
     LAST_TICK_MS.store(ms(), Relaxed);
     let r = unsafe { &mut *regs };
     let gb = r.rcx;
@@ -356,10 +406,13 @@ unsafe extern "C" fn on_entry(regs: *mut Regs) {
 
     // 2-Step Launch Control or Sequential Ignition-Cut Upshift
     let speed = f32::from_bits(VEH_SPEED.load(Relaxed));
+    let in_neutral_or_clutch = clutch_raw >= 0.60
+        || (cfg.transmission == TransmissionMode::HShifter && h_raw < 0);
     let launch_cut = !STALLED.load(Relaxed)
+        && cfg.transmission != TransmissionMode::Automatic
         && cfg.launch_rpm >= 2500.0
         && speed < 2.5
-        && (clutch_raw >= 0.60 || h_raw < 0)
+        && in_neutral_or_clutch
         && raw_gas > 0.65
         && b.rpm >= cfg.launch_rpm;
     if launch_cut || is_ign_cutting() {
@@ -379,10 +432,20 @@ unsafe extern "C" fn on_entry(regs: *mut Regs) {
     SHOWN_TOP_RPM.store(b.top_rpm.to_bits(), Relaxed);
 
     if cfg.transmission == TransmissionMode::Automatic {
-        SHOWN_GEAR.store(b.engaged, Relaxed);
+        let first_fwd = b.first.max(1);
+        let rev_idx = b.reverse.max(0);
+        let auto_shown = if b.engaged == rev_idx {
+            0
+        } else if b.engaged < first_fwd {
+            -1
+        } else {
+            (b.engaged - first_fwd + 1).max(1)
+        };
+        SHOWN_GEAR.store(auto_shown, Relaxed);
         HELD_GEAR.store(-1, Relaxed);
-        STALLED.store(false, Relaxed);
+        set_stalled(false);
         GRINDING.store(false, Relaxed);
+        CREEP_ACTIVE.store(false, Relaxed);
         return;
     }
 
@@ -437,13 +500,16 @@ unsafe extern "C" fn on_entry(regs: *mut Regs) {
         // Sequential mode
         GRINDING.store(false, Relaxed);
         let shift = PENDING_SHIFT.swap(0, Relaxed);
+        SHIFT_THIS_TICK.store(shift != 0, Relaxed);
         if shift != 0 {
             let next = if shift > 0 {
                 if held < first_fwd { first_fwd } else { (held + shift).min(top_gear) }
             } else if held > first_fwd {
                 (held + shift).max(first_fwd)
-            } else {
+            } else if speed < 2.0 {
                 rev_idx
+            } else {
+                held
             };
             if next != held {
                 // Over-rev protection on downshift.
@@ -482,8 +548,8 @@ unsafe extern "C" fn on_entry(regs: *mut Regs) {
     }
 
     let real_ret = r.ret;
-    r.ret = AFTER_STUB.load(Relaxed) as u64;
-    if let Ok(mut act) = ACTIVE.lock() {
+    {
+        let mut act = ACTIVE.lock().unwrap_or_else(PoisonError::into_inner);
         *act = Some(ActiveRun {
             gb,
             saved_limits,
@@ -491,13 +557,16 @@ unsafe extern "C" fn on_entry(regs: *mut Regs) {
             ret: real_ret,
         });
     }
+    r.ret = AFTER_STUB.load(Relaxed) as u64;
+    }));
 }
 
 unsafe extern "C" fn on_after(_rax: u64, ret_slot: *mut u64) {
-    let Some(act) = ACTIVE.lock().ok().and_then(|mut g| g.take()) else {
+    let Some(act) = ACTIVE.lock().unwrap_or_else(PoisonError::into_inner).take() else {
         return;
     };
     unsafe { *ret_slot = act.ret };
+    let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
     let gb = act.gb;
     let p = gb as *mut u8;
 
@@ -531,16 +600,21 @@ unsafe extern "C" fn on_after(_rax: u64, ret_slot: *mut u64) {
     let realism = cfg.clutch_realism.clamp(0.0, 1.0);
 
     let bite_hi = cfg.clutch_bite.clamp(0.40, 0.92);
+    let bite_lo = (bite_hi - 0.30).max(0.05);
     let can_creep = cfg.realistic_clutch
         && !STALLED.load(Relaxed)
         && !h_neutral
         && held <= first_fwd + 1
         && speed < 2.2
-        && clutch > 0.14
+        && clutch > bite_lo
         && clutch < bite_hi;
     CREEP_ACTIVE.store(can_creep, Relaxed);
 
-    if cfg.realistic_clutch && realism >= 0.05 && !h_neutral && clutch < 0.28 {
+    let has_clutch = cfg.bind_clutch.is_some()
+        || cfg.bind_clutch_btn.is_some()
+        || CLUTCH_SEEN.load(Relaxed);
+
+    if cfg.realistic_clutch && has_clutch && realism >= 0.05 && !h_neutral && clutch < 0.28 {
         let req_gas = 0.05 + realism * 0.13;
         let high_gear_bog = held >= first_fwd + 1 && speed < 2.5 && rpm < idle_rpm * (1.15 + realism * 0.35);
         let idle_dump_bog = speed < 1.5 && gas < req_gas && rpm < idle_rpm * (0.85 + realism * 0.25);
@@ -585,22 +659,31 @@ unsafe extern "C" fn on_after(_rax: u64, ret_slot: *mut u64) {
         }
     }
     if STALLED.load(Relaxed) {
-        if cfg.bind_clutch.is_none() && PENDING_SHIFT.load(Relaxed) != 0 {
+        if !has_clutch && SHIFT_THIS_TICK.swap(false, Relaxed) {
             set_stalled(false);
         } else {
             SHOWN_RPM.store(0.0f32.to_bits(), Relaxed);
         }
+    } else {
+        SHIFT_THIS_TICK.store(false, Relaxed);
     }
 
     let orig_drive = unsafe { *(p.add(DRIVE_STATE as usize) as *const i32) };
     let mut new_drive = None;
     let mut new_clutch_mul = None;
 
-    if h_neutral || STALLED.load(Relaxed) || clutch > bite_hi {
+    if STALLED.load(Relaxed) || ENGINE_MANUALLY_OFF.load(Relaxed) {
         new_drive = Some(DRIVE_NONE);
-    } else if cfg.realistic_clutch && clutch > 0.12 {
-        // Progressive Assetto-style bite-point engagement using GTA 6's native drive state 4 (+0x58 float).
-        let engage = ((bite_hi - clutch) / (bite_hi - 0.12).max(0.10)).clamp(0.0, 1.0).powf(1.25);
+        new_clutch_mul = Some(0.0);
+    } else if h_neutral || (cfg.realistic_clutch && clutch >= bite_hi) {
+        // Full disengagement: use native clutch drive state with 0.0 transfer so no torque leaks to wheels.
+        new_drive = Some(DRIVE_CLUTCH);
+        new_clutch_mul = Some(0.0);
+    } else if cfg.realistic_clutch && clutch > bite_lo {
+        // Progressive bite-point engagement across the 30% window [bite_lo .. bite_hi].
+        let engage = ((bite_hi - clutch) / (bite_hi - bite_lo).max(0.08))
+            .clamp(0.0, 1.0)
+            .powf(1.25);
         new_drive = Some(DRIVE_CLUTCH);
         new_clutch_mul = Some(engage);
     }
@@ -616,6 +699,7 @@ unsafe extern "C" fn on_after(_rax: u64, ret_slot: *mut u64) {
             }
         }
     }
+    }));
 }
 
 fn near_alloc(base: usize) -> Option<*mut u8> {

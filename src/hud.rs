@@ -158,6 +158,7 @@ unsafe extern "system" fn hud_wnd_proc(
             draw_text(hdc, 158, 26, unit, 0x00A09C98);
 
             let cranking = crate::gearbox::is_cranking();
+            let eng_off = crate::gearbox::is_manually_off();
             let shift_flash = rpm_frac >= 0.88 && !stalled && !grinding
                 && ((std::time::SystemTime::now()
                     .duration_since(std::time::UNIX_EPOCH)
@@ -168,6 +169,8 @@ unsafe extern "system" fn hud_wnd_proc(
                 "CRANKING...".to_owned()
             } else if stalled {
                 "STALL - CLUTCH".to_owned()
+            } else if eng_off {
+                "ENGINE OFF".to_owned()
             } else if grinding {
                 "GRIND - CLUTCH!".to_owned()
             } else if shift_flash {

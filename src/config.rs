@@ -1,8 +1,10 @@
 //! Configuration, bindings, and `WheelFFB.ini` persistence.
 
-use std::path::PathBuf;
-use std::sync::{Mutex, OnceLock};
 use std::collections::BTreeMap;
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
+use std::sync::{Arc, LazyLock, Mutex, OnceLock, PoisonError};
+use std::time::Instant;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum CameraFollowMode {
@@ -177,6 +179,7 @@ pub struct Config {
     pub road_gain: f32,
     pub vibe_gain: f32,
     pub damper: f32,
+    pub ffb_smoothing: f32,
     pub ffb_invert: bool,
     pub ffb_soft_clip: bool,
     pub auto_ffb: bool,
@@ -192,6 +195,8 @@ pub struct Config {
     pub transmission: TransmissionMode,
     pub realistic_clutch: bool,
     pub clutch_realism: f32,
+    pub manual_ignition_only: bool,
+    pub keep_engine_on_exit: bool,
     pub pedals_as_keys: bool,
     pub cam_mode: CameraFollowMode,
     pub cam_follow: f32,
@@ -202,6 +207,8 @@ pub struct Config {
     pub hud_enabled: bool,
     pub hud_mph: bool,
     pub hud_telemetry: bool,
+    pub simhub_enabled: bool,
+    pub simhub_port: u16,
     pub log: bool,
     // Axis bindings (None = auto-detect)
     pub bind_steer: Option<AxisBind>,
@@ -219,6 +226,7 @@ pub struct Config {
     pub bind_lights: Option<ButtonBind>,
     pub bind_cruise: Option<ButtonBind>,
     pub bind_center_view: Option<ButtonBind>,
+    pub bind_auto_reverse: Option<ButtonBind>,
     // H-shifter gears 1..=6 and reverse (index 0 = R, 1..=6 = 1st..6th)
     pub bind_gears: [Option<ButtonBind>; 7],
     pub veh_cams: BTreeMap<u64, VehCamPreset>,
@@ -237,6 +245,7 @@ impl Default for Config {
             road_gain: 0.0,
             vibe_gain: 0.0,
             damper: 0.25,
+            ffb_smoothing: 0.75,
             ffb_invert: false,
             ffb_soft_clip: true,
             auto_ffb: false,
@@ -252,6 +261,8 @@ impl Default for Config {
             transmission: TransmissionMode::Automatic,
             realistic_clutch: true,
             clutch_realism: 0.70,
+            manual_ignition_only: false,
+            keep_engine_on_exit: false,
             pedals_as_keys: false,
             cam_mode: CameraFollowMode::Chase,
             cam_follow: 1.0,
@@ -262,6 +273,8 @@ impl Default for Config {
             hud_enabled: true,
             hud_mph: false,
             hud_telemetry: true,
+            simhub_enabled: true,
+            simhub_port: 9999,
             log: false,
             bind_steer: None,
             bind_gas: None,
@@ -277,6 +290,7 @@ impl Default for Config {
             bind_lights: None,
             bind_cruise: None,
             bind_center_view: None,
+            bind_auto_reverse: None,
             bind_gears: [None; 7],
             veh_cams: BTreeMap::new(),
         }
@@ -284,20 +298,35 @@ impl Default for Config {
 }
 
 pub static INI_DIR: OnceLock<PathBuf> = OnceLock::new();
-pub static LIVE_CONFIG: Mutex<Option<Config>> = Mutex::new(None);
+pub static LIVE_CONFIG: Mutex<Option<Arc<Config>>> = Mutex::new(None);
+static SAVE_LOCK: Mutex<()> = Mutex::new(());
+static DIRTY_AT_MS: AtomicU64 = AtomicU64::new(0);
+static START: LazyLock<Instant> = LazyLock::new(Instant::now);
 
-pub fn get_config() -> Config {
-    LIVE_CONFIG
-        .lock()
-        .ok()
-        .and_then(|g| g.clone())
-        .unwrap_or_default()
+pub fn get_config() -> Arc<Config> {
+    let mut g = LIVE_CONFIG.lock().unwrap_or_else(PoisonError::into_inner);
+    Arc::clone(g.get_or_insert_with(|| Arc::new(Config::default())))
 }
 
 pub fn update_config(f: impl FnOnce(&mut Config)) {
-    if let Ok(mut g) = LIVE_CONFIG.lock() {
-        let cfg = g.get_or_insert_with(Config::default);
-        f(cfg);
+    let mut g = LIVE_CONFIG.lock().unwrap_or_else(PoisonError::into_inner);
+    let mut next = g.as_deref().cloned().unwrap_or_default();
+    f(&mut next);
+    *g = Some(Arc::new(next));
+}
+
+pub fn flush_dirty_config() {
+    let dirty_ms = DIRTY_AT_MS.load(Relaxed);
+    if dirty_ms == 0 {
+        return;
+    }
+    let now = START.elapsed().as_millis() as u64;
+    if now.saturating_sub(dirty_ms) >= 500
+        && DIRTY_AT_MS
+            .compare_exchange(dirty_ms, 0, Relaxed, Relaxed)
+            .is_ok()
+    {
+        save_config(&get_config());
     }
 }
 
@@ -324,9 +353,7 @@ pub fn set_veh_cam(model: u64, preset: VehCamPreset) {
         seat_y: preset.seat_y.clamp(-0.20, 0.20),
         seat_z: preset.seat_z.clamp(-0.15, 0.15),
     };
-    let mut snapshot = None;
-    if let Ok(mut g) = LIVE_CONFIG.lock() {
-        let cfg = g.get_or_insert_with(Config::default);
+    update_config(|cfg| {
         let is_default = (clamped.fov - 1.0).abs() < 0.005
             && (clamped.seat_y - cfg.fp_seat_y).abs() < 0.005
             && (clamped.seat_z - cfg.fp_seat_z).abs() < 0.005;
@@ -335,11 +362,12 @@ pub fn set_veh_cam(model: u64, preset: VehCamPreset) {
         } else {
             cfg.veh_cams.insert(model, clamped);
         }
-        snapshot = Some(cfg.clone());
-    }
-    if let Some(cfg) = snapshot {
-        save_config(&cfg);
-    }
+    });
+    DIRTY_AT_MS.store((START.elapsed().as_millis() as u64).max(1), Relaxed);
+}
+
+fn parse_bool(v: &str) -> bool {
+    matches!(v.trim().to_ascii_lowercase().as_str(), "1" | "true" | "on" | "yes")
 }
 
 pub fn load_from_dir(dir: PathBuf) -> Config {
@@ -347,49 +375,55 @@ pub fn load_from_dir(dir: PathBuf) -> Config {
     let ini_path = dir.join("WheelFFB.ini");
     let mut cfg = Config::default();
 
-    if let Ok(text) = std::fs::read_to_string(&ini_path) {
-        for raw in text.lines() {
-            let line = raw.split([';', '#']).next().unwrap_or("").trim();
-            let Some((k, v)) = line.split_once('=') else { continue };
-            let k = k.trim().to_ascii_lowercase();
-            let v = v.trim();
-            match k.as_str() {
-                "enabled" => cfg.enabled = matches!(v, "1" | "true" | "on"),
+    match std::fs::read_to_string(&ini_path) {
+        Ok(text) => {
+            for raw in text.lines() {
+                let line = raw.split([';', '#']).next().unwrap_or("").trim();
+                let Some((k, v)) = line.split_once('=') else { continue };
+                let k = k.trim().to_ascii_lowercase();
+                let v = v.trim();
+                match k.as_str() {
+                    "enabled" => cfg.enabled = parse_bool(v),
                 "hw_angle" => if let Ok(n) = v.parse::<f32>() { cfg.hw_angle = n.clamp(180.0, 1440.0); },
                 "lock_angle" => if let Ok(n) = v.parse::<f32>() { cfg.lock_angle = n.clamp(180.0, 1080.0); },
                 "anti_deadzone" => if let Ok(n) = v.parse::<f32>() { cfg.anti_deadzone = n.clamp(0.0, 0.45); },
                 "min_force" => if let Ok(n) = v.parse::<f32>() { cfg.min_force = n.clamp(0.0, 0.25); },
-                "ffb_gain" => if let Ok(n) = v.parse::<f32>() { cfg.ffb_gain = n.clamp(0.0, 1.0); },
-                "sat_gain" | "spring" => if let Ok(n) = v.parse::<f32>() { cfg.sat_gain = n.clamp(0.0, 1.5); },
+                "ffb_gain" => if let Ok(n) = v.parse::<f32>() { cfg.ffb_gain = n.clamp(0.0, 2.0); },
+                "sat_gain" | "spring" => if let Ok(n) = v.parse::<f32>() { cfg.sat_gain = n.clamp(0.0, 2.0); },
                 "road_gain" => if let Ok(n) = v.parse::<f32>() { cfg.road_gain = n.clamp(0.0, 2.0); },
-                "vibe_gain" => if let Ok(n) = v.parse::<f32>() { cfg.vibe_gain = n.clamp(0.0, 1.5); },
+                "vibe_gain" => if let Ok(n) = v.parse::<f32>() { cfg.vibe_gain = n.clamp(0.0, 2.0); },
                 "damper" => if let Ok(n) = v.parse::<f32>() { cfg.damper = n.clamp(0.0, 1.0); },
-                "ffb_invert" => cfg.ffb_invert = matches!(v, "1" | "true" | "on"),
-                "ffb_soft_clip" => cfg.ffb_soft_clip = matches!(v, "1" | "true" | "on"),
-                "auto_ffb" => cfg.auto_ffb = matches!(v, "1" | "true" | "on"),
+                "ffb_smoothing" => if let Ok(n) = v.parse::<f32>() { cfg.ffb_smoothing = n.clamp(0.0, 0.95); },
+                "ffb_invert" => cfg.ffb_invert = parse_bool(v),
+                "ffb_soft_clip" => cfg.ffb_soft_clip = parse_bool(v),
+                "auto_ffb" => cfg.auto_ffb = parse_bool(v),
                 "pedal_deadzone" => if let Ok(n) = v.parse::<f32>() { cfg.pedal_deadzone = n.clamp(0.0, 0.15); },
                 "clutch_bite" => if let Ok(n) = v.parse::<f32>() { cfg.clutch_bite = n.clamp(0.40, 0.92); },
                 "drift_assist" => if let Ok(n) = v.parse::<f32>() { cfg.drift_assist = n.clamp(0.0, 1.0); },
                 "launch_rpm" => if let Ok(n) = v.parse::<f32>() { cfg.launch_rpm = n.clamp(0.0, 7000.0); },
-                "auto_blip" => cfg.auto_blip = matches!(v, "1" | "true" | "on"),
-                "ign_cut_shift" => cfg.ign_cut_shift = matches!(v, "1" | "true" | "on"),
+                "auto_blip" => cfg.auto_blip = parse_bool(v),
+                "ign_cut_shift" => cfg.ign_cut_shift = parse_bool(v),
                 "rack_weight" => if let Ok(n) = v.parse::<f32>() { cfg.rack_weight = n.clamp(0.50, 1.50); },
-                "dry_steer_scrub" => cfg.dry_steer_scrub = matches!(v, "1" | "true" | "on"),
+                "dry_steer_scrub" => cfg.dry_steer_scrub = parse_bool(v),
                 "speed_limiter_kmh" => if let Ok(n) = v.parse::<f32>() { cfg.speed_limiter_kmh = n.clamp(0.0, 220.0); },
                 "transmission" => cfg.transmission = TransmissionMode::from_str(v),
-                "realistic_clutch" => cfg.realistic_clutch = matches!(v, "1" | "true" | "on"),
+                "realistic_clutch" => cfg.realistic_clutch = parse_bool(v),
                 "clutch_realism" => if let Ok(n) = v.parse::<f32>() { cfg.clutch_realism = n.clamp(0.0, 1.0); },
-                "pedals_as_keys" => cfg.pedals_as_keys = matches!(v, "1" | "true" | "on"),
+                "manual_ignition_only" => cfg.manual_ignition_only = parse_bool(v),
+                "keep_engine_on_exit" => cfg.keep_engine_on_exit = parse_bool(v),
+                "pedals_as_keys" => cfg.pedals_as_keys = parse_bool(v),
                 "cam_mode" => cfg.cam_mode = CameraFollowMode::from_str(v),
-                "cam_follow" => if let Ok(n) = v.parse::<f32>() { cfg.cam_follow = n.clamp(0.2, 2.0); },
+                "cam_follow" => if let Ok(n) = v.parse::<f32>() { cfg.cam_follow = n.clamp(0.1, 2.0); },
                 "cam_apex" => if let Ok(n) = v.parse::<f32>() { cfg.cam_apex = n.clamp(0.0, 40.0); },
                 "fp_seat_y" => if let Ok(n) = v.parse::<f32>() { cfg.fp_seat_y = n.clamp(-0.20, 0.20); },
                 "fp_seat_z" => if let Ok(n) = v.parse::<f32>() { cfg.fp_seat_z = n.clamp(-0.15, 0.15); },
                 "fp_fov_boost" => if let Ok(n) = v.parse::<f32>() { cfg.fp_fov_boost = n.clamp(0.0, 0.30); },
-                "hud_enabled" => cfg.hud_enabled = matches!(v, "1" | "true" | "on"),
-                "hud_mph" => cfg.hud_mph = matches!(v, "1" | "true" | "on" | "mph"),
-                "hud_telemetry" => cfg.hud_telemetry = matches!(v, "1" | "true" | "on"),
-                "log" => cfg.log = matches!(v, "1" | "true" | "on"),
+                "hud_enabled" => cfg.hud_enabled = parse_bool(v),
+                "hud_mph" => cfg.hud_mph = parse_bool(v) || v.eq_ignore_ascii_case("mph"),
+                "hud_telemetry" => cfg.hud_telemetry = parse_bool(v),
+                "simhub_enabled" => cfg.simhub_enabled = parse_bool(v),
+                "simhub_port" => if let Ok(n) = v.parse::<u16>() { cfg.simhub_port = n; },
+                "log" => cfg.log = parse_bool(v),
                 "bind_steer" => cfg.bind_steer = AxisBind::parse_ini(v),
                 "bind_gas" => cfg.bind_gas = AxisBind::parse_ini(v),
                 "bind_brake" => cfg.bind_brake = AxisBind::parse_ini(v),
@@ -404,6 +438,7 @@ pub fn load_from_dir(dir: PathBuf) -> Config {
                 "bind_lights" => cfg.bind_lights = ButtonBind::parse_ini(v),
                 "bind_cruise" => cfg.bind_cruise = ButtonBind::parse_ini(v),
                 "bind_center_view" => cfg.bind_center_view = ButtonBind::parse_ini(v),
+                "bind_auto_reverse" => cfg.bind_auto_reverse = ButtonBind::parse_ini(v),
                 "bind_gear_r" => cfg.bind_gears[0] = ButtonBind::parse_ini(v),
                 "bind_gear_1" => cfg.bind_gears[1] = ButtonBind::parse_ini(v),
                 "bind_gear_2" => cfg.bind_gears[2] = ButtonBind::parse_ini(v),
@@ -447,13 +482,15 @@ pub fn load_from_dir(dir: PathBuf) -> Config {
                 }
             }
         }
-    } else {
-        save_config(&cfg);
+    }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            save_config(&cfg);
+        }
+        Err(_) => {}
     }
 
-    if let Ok(mut g) = LIVE_CONFIG.lock() {
-        *g = Some(cfg.clone());
-    }
+    let mut g = LIVE_CONFIG.lock().unwrap_or_else(PoisonError::into_inner);
+    *g = Some(Arc::new(cfg.clone()));
     cfg
 }
 
@@ -478,6 +515,7 @@ pub fn save_config(cfg: &Config) {
          road_gain={:.2}\n\
          vibe_gain={:.2}\n\
          damper={:.2}\n\
+         ffb_smoothing={:.2}\n\
          ffb_invert={}\n\
          ffb_soft_clip={}\n\
          auto_ffb={}\n\
@@ -493,6 +531,8 @@ pub fn save_config(cfg: &Config) {
          transmission={}\n\
          realistic_clutch={}\n\
          clutch_realism={:.2}\n\
+         manual_ignition_only={}\n\
+         keep_engine_on_exit={}\n\
          pedals_as_keys={}\n\
          cam_mode={}\n\
          cam_follow={:.2}\n\
@@ -503,6 +543,8 @@ pub fn save_config(cfg: &Config) {
          hud_enabled={}\n\
          hud_mph={}\n\
          hud_telemetry={}\n\
+         simhub_enabled={}\n\
+         simhub_port={}\n\
          log={}\n\
          bind_steer={}\n\
          bind_gas={}\n\
@@ -518,6 +560,7 @@ pub fn save_config(cfg: &Config) {
          bind_lights={}\n\
          bind_cruise={}\n\
          bind_center_view={}\n\
+         bind_auto_reverse={}\n\
          bind_gear_r={}\n\
          bind_gear_1={}\n\
          bind_gear_2={}\n\
@@ -535,6 +578,7 @@ pub fn save_config(cfg: &Config) {
         cfg.road_gain,
         cfg.vibe_gain,
         cfg.damper,
+        cfg.ffb_smoothing,
         u8::from(cfg.ffb_invert),
         u8::from(cfg.ffb_soft_clip),
         u8::from(cfg.auto_ffb),
@@ -550,6 +594,8 @@ pub fn save_config(cfg: &Config) {
         cfg.transmission.label(),
         u8::from(cfg.realistic_clutch),
         cfg.clutch_realism,
+        u8::from(cfg.manual_ignition_only),
+        u8::from(cfg.keep_engine_on_exit),
         u8::from(cfg.pedals_as_keys),
         cfg.cam_mode as i32,
         cfg.cam_follow,
@@ -560,6 +606,8 @@ pub fn save_config(cfg: &Config) {
         u8::from(cfg.hud_enabled),
         u8::from(cfg.hud_mph),
         u8::from(cfg.hud_telemetry),
+        u8::from(cfg.simhub_enabled),
+        cfg.simhub_port,
         u8::from(cfg.log),
         fmt_ax(cfg.bind_steer),
         fmt_ax(cfg.bind_gas),
@@ -575,6 +623,7 @@ pub fn save_config(cfg: &Config) {
         fmt_btn(cfg.bind_lights),
         fmt_btn(cfg.bind_cruise),
         fmt_btn(cfg.bind_center_view),
+        fmt_btn(cfg.bind_auto_reverse),
         fmt_btn(cfg.bind_gears[0]),
         fmt_btn(cfg.bind_gears[1]),
         fmt_btn(cfg.bind_gears[2]),
@@ -589,5 +638,14 @@ pub fn save_config(cfg: &Config) {
             p.fov, p.seat_y, p.seat_z
         ));
     }
-    let _ = std::fs::write(path, text);
+    let _guard = SAVE_LOCK.lock().unwrap_or_else(PoisonError::into_inner);
+    let tmp = path.with_extension("ini.tmp");
+    if std::fs::write(&tmp, &text).is_ok() {
+        if std::fs::rename(&tmp, &path).is_err() {
+            let _ = std::fs::write(&path, &text);
+            let _ = std::fs::remove_file(&tmp);
+        }
+    } else {
+        let _ = std::fs::write(&path, &text);
+    }
 }

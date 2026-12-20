@@ -47,14 +47,7 @@ Universal DirectInput steering wheel, multi-device pedal/H-shifter, physics Forc
   - `Chase Follow`
   - `Drift + Apex`
   - `First Person` (dynamic cockpit DriveCam with auto-centering on vehicle entry, look-ahead, drift slip yaw, G-force roll/surge, dynamic speed FOV, binoculars/zoom compatibility, and `Seat Fore/Aft`, `Seat Height`, and `Dynamic FOV` sliders)
-- **Per-Vehicle First-Person Camera Presets**: Automatically recognizes each vehicle model you enter and smoothly glides to your saved cockpit **FOV**, **Seat Fore/Aft**, and **Seat Height** (`WheelFFB.ini`). Adjust on the fly while seated (auto-saves per vehicle):
-  - **`[` / `]`**: Narrow / widen FOV
-  - **`Alt + Up` / `Alt + Down`**: Raise / lower seat height
-  - **`Alt + Right` / `Alt + Left`**: Move seat forward / back
-  - **`\`**: Reset current vehicle's FOV and seat position to defaults
-  - Also adjustable via **F8 -> Camera & HUD** (`FP Base FOV (This Car)`, `FP Seat Fore / Aft`, and `FP Seat Height`), with saved car presets preserved on Reset to Defaults.
-- **GTA-Style `F8` Menu**: Compact double-buffered side panel (`Up/Down` navigate, `Left/Right` adjust, `Enter` select, `Backspace/Esc` back, `Del` clear binding/reset car preset) with `WH_KEYBOARD_LL` game-key locking while open.
-- **Bottom-Right Sim HUD**: Gear indicator, `KM/H` / `MPH` speedometer, segmented RPM bar with shift-light flash (`>= 88%`), `CRU`/`LIM` status, **Pedal & FFB clipping bars**, **4-corner Tire Grip/Slip indicators**, and live **G-Force ball**.
+
 
 ### SimHub Telemetry (`WFFB` UDP Stream)
 - **Custom `WFFB` Packet (v1)**: Broadcasts live binary telemetry at ~62.5 Hz over localhost UDP (`127.0.0.1:20777`) for companion SimHub plugins, ShakeIt Wind, Bass Shakers, and Dashes.
