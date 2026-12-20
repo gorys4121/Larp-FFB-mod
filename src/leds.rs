@@ -13,13 +13,13 @@ use windows::Win32::Devices::HumanInterfaceDevice::{
 };
 use windows::Win32::Foundation::{CloseHandle, HANDLE, INVALID_HANDLE_VALUE};
 use windows::Win32::Storage::FileSystem::{
-    CreateFileW, FILE_FLAG_OVERLAPPED, FILE_GENERIC_WRITE, FILE_SHARE_READ, FILE_SHARE_WRITE,
+    CreateFileW, FILE_FLAGS_AND_ATTRIBUTES, FILE_GENERIC_WRITE, FILE_SHARE_READ, FILE_SHARE_WRITE,
     OPEN_EXISTING, WriteFile,
 };
 use windows::core::PCWSTR;
 
 const LOGITECH_VID: u16 = 0x046D;
-const LED_PIDS: [u16; 6] = [0xC29B, 0xC24F, 0xC266, 0xC267, 0xC268, 0xC26E];
+const LED_PIDS: [u16; 7] = [0xC299, 0xC29B, 0xC24F, 0xC266, 0xC267, 0xC268, 0xC26E];
 
 pub struct WheelLeds {
     handle: HANDLE,
@@ -62,7 +62,7 @@ impl WheelLeds {
                 if req_len < 8 || req_len > 2048 {
                     continue;
                 }
-                let mut buf = vec![0u8; req_len as usize];
+                let mut buf = vec![0u32; (req_len as usize).div_ceil(4)];
                 let detail = buf.as_mut_ptr() as *mut SP_DEVICE_INTERFACE_DETAIL_DATA_W;
                 (*detail).cbSize = std::mem::size_of::<SP_DEVICE_INTERFACE_DETAIL_DATA_W>() as u32;
                 if SetupDiGetDeviceInterfaceDetailW(
@@ -78,30 +78,45 @@ impl WheelLeds {
                     continue;
                 }
                 let path_ptr = (*detail).DevicePath.as_ptr();
-                let Ok(h) = CreateFileW(
+                let Ok(probe) = CreateFileW(
                     PCWSTR(path_ptr),
-                    FILE_GENERIC_WRITE.0,
+                    0,
                     FILE_SHARE_READ | FILE_SHARE_WRITE,
                     None,
                     OPEN_EXISTING,
-                    FILE_FLAG_OVERLAPPED,
+                    FILE_FLAGS_AND_ATTRIBUTES(0),
                     None,
                 ) else {
                     continue;
                 };
-                if h == INVALID_HANDLE_VALUE {
+                if probe == INVALID_HANDLE_VALUE {
                     continue;
                 }
                 let mut attrs = HIDD_ATTRIBUTES {
                     Size: std::mem::size_of::<HIDD_ATTRIBUTES>() as u32,
                     ..Default::default()
                 };
-                if HidD_GetAttributes(h, &mut attrs) && attrs.VendorID == LOGITECH_VID && LED_PIDS.contains(&attrs.ProductID) {
-                    crate::log_msg(&format!("leds: Logitech shift LEDs opened pid={:#06x}", attrs.ProductID));
-                    found = Some(h);
-                    break;
+                let is_match = HidD_GetAttributes(probe, &mut attrs)
+                    && attrs.VendorID == LOGITECH_VID
+                    && LED_PIDS.contains(&attrs.ProductID);
+                let _ = CloseHandle(probe);
+                if is_match {
+                    if let Ok(h) = CreateFileW(
+                        PCWSTR(path_ptr),
+                        FILE_GENERIC_WRITE.0,
+                        FILE_SHARE_READ | FILE_SHARE_WRITE,
+                        None,
+                        OPEN_EXISTING,
+                        FILE_FLAGS_AND_ATTRIBUTES(0),
+                        None,
+                    ) {
+                        if h != INVALID_HANDLE_VALUE {
+                            crate::log_msg(&format!("leds: Logitech shift LEDs opened pid={:#06x}", attrs.ProductID));
+                            found = Some(h);
+                            break;
+                        }
+                    }
                 }
-                let _ = CloseHandle(h);
             }
             let _ = SetupDiDestroyDeviceInfoList(dev_info);
 
@@ -133,18 +148,13 @@ impl WheelLeds {
             }
         };
 
-        if self.last_mask.swap(mask, Relaxed) == mask {
+        if self.last_mask.load(Relaxed) == mask {
             return;
         }
         let report = [0x00u8, 0xF8, 0x12, mask, 0x00, 0x00, 0x00];
         let mut written = 0u32;
-        unsafe {
-            let _ = WriteFile(
-                self.handle,
-                Some(&report),
-                Some(&mut written),
-                None,
-            );
+        if unsafe { WriteFile(self.handle, Some(&report), Some(&mut written), None) }.is_ok() {
+            self.last_mask.store(mask, Relaxed);
         }
     }
 }

@@ -12,13 +12,14 @@ use windows::Win32::Graphics::Gdi::{
     RoundRect, SRCCOPY, SelectObject, SetBkMode, SetTextColor, TRANSPARENT, TextOutW,
 };
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows::Win32::System::Threading::GetCurrentProcessId;
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     GetAsyncKeyState, ReleaseCapture, SetCapture, VK_BACK, VK_DELETE, VK_DOWN, VK_ESCAPE, VK_F8,
     VK_LEFT, VK_NEXT, VK_PRIOR, VK_RETURN, VK_RIGHT, VK_UP,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     CallNextHookEx, CreateWindowExW, DefWindowProcW, DispatchMessageW, GetClientRect,
-    GetForegroundWindow, HHOOK, IDC_ARROW, KBDLLHOOKSTRUCT, LoadCursorW, MSG, PM_REMOVE,
+    GetForegroundWindow, GetWindowThreadProcessId, HHOOK, IDC_ARROW, KBDLLHOOKSTRUCT, LoadCursorW, MSG, PM_REMOVE,
     PeekMessageW, PostQuitMessage, RegisterClassW, SW_HIDE, SW_SHOW, SetForegroundWindow,
     SetWindowsHookExW, ShowWindow, TranslateMessage, UnhookWindowsHookEx, WH_KEYBOARD_LL,
     WM_DESTROY, WM_KEYDOWN, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_PAINT,
@@ -32,7 +33,7 @@ use crate::config::{
     update_config,
 };
 use crate::dinput::{DEV_NAMES, LEARN_MODE, LearnTarget};
-use crate::gearbox::{SHOWN_GEAR, SHOWN_RPM, is_grinding, is_hooked, is_stalled};
+use crate::gearbox::{SHOWN_GEAR, SHOWN_RPM, is_grinding, is_hooked, is_manually_off, is_stalled};
 
 pub static MENU_OPEN: AtomicBool = AtomicBool::new(false);
 pub static LIVE_STEER_BITS: AtomicU32 = AtomicU32::new(0);
@@ -51,6 +52,11 @@ pub static LIVE_TIRE_STATES: [AtomicU32; 4] = [
 ];
 pub static CRUISE_ACTIVE: AtomicBool = AtomicBool::new(false);
 pub static CRUISE_TOGGLE_REQ: AtomicBool = AtomicBool::new(false);
+pub static RESCAN_REQ: AtomicBool = AtomicBool::new(false);
+
+pub fn take_rescan_req() -> bool {
+    RESCAN_REQ.swap(false, Relaxed)
+}
 
 pub static PENDING_LEARN: AtomicI32 = AtomicI32::new(-1);
 static WIZARD_STEP: AtomicI32 = AtomicI32::new(-1); // 0..=6 = R, 1..6
@@ -73,31 +79,42 @@ static LL_DEL: AtomicBool = AtomicBool::new(false);
 static LL_PGU: AtomicBool = AtomicBool::new(false);
 static LL_PGD: AtomicBool = AtomicBool::new(false);
 
+fn is_our_process_foreground() -> bool {
+    let fg = unsafe { GetForegroundWindow() };
+    if fg.0.is_null() {
+        return false;
+    }
+    let mut pid = 0u32;
+    unsafe { GetWindowThreadProcessId(fg, Some(&mut pid)) };
+    pid == unsafe { GetCurrentProcessId() }
+}
+
 unsafe extern "system" fn ll_kb_proc(code: i32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
-    if code >= 0 && MENU_OPEN.load(Relaxed) {
-        let kb = unsafe { &*(lparam.0 as *const KBDLLHOOKSTRUCT) };
-        let vk = kb.vkCode as u16;
+    if code >= 0 && MENU_OPEN.load(Relaxed) && is_our_process_foreground() {
         let is_down = wparam.0 as u32 == WM_KEYDOWN || wparam.0 as u32 == WM_SYSKEYDOWN;
-        let block = matches!(
-            vk,
-            v if v == VK_UP.0
-                || v == VK_DOWN.0
-                || v == VK_LEFT.0
-                || v == VK_RIGHT.0
-                || v == VK_RETURN.0
-                || v == VK_BACK.0
-                || v == VK_ESCAPE.0
-                || v == VK_DELETE.0
-                || v == VK_PRIOR.0
-                || v == VK_NEXT.0
-                || v == 0x57 // W
-                || v == 0x41 // A
-                || v == 0x53 // S
-                || v == 0x44 // D
-                || v == 0x46 // F
-                || v == 0x20 // Space
-        );
+        // Always pass key-ups so held keys (like W/S) never stick when opening F8.
         if is_down {
+            let kb = unsafe { &*(lparam.0 as *const KBDLLHOOKSTRUCT) };
+            let vk = kb.vkCode as u16;
+            let block = matches!(
+                vk,
+                v if v == VK_UP.0
+                    || v == VK_DOWN.0
+                    || v == VK_LEFT.0
+                    || v == VK_RIGHT.0
+                    || v == VK_RETURN.0
+                    || v == VK_BACK.0
+                    || v == VK_ESCAPE.0
+                    || v == VK_DELETE.0
+                    || v == VK_PRIOR.0
+                    || v == VK_NEXT.0
+                    || v == 0x57 // W
+                    || v == 0x41 // A
+                    || v == 0x53 // S
+                    || v == 0x44 // D
+                    || v == 0x46 // F
+                    || v == 0x20 // Space
+            );
             if vk == VK_UP.0 { LL_UP.store(true, Relaxed); }
             else if vk == VK_DOWN.0 { LL_DN.store(true, Relaxed); }
             else if vk == VK_LEFT.0 { LL_LT.store(true, Relaxed); }
@@ -107,9 +124,9 @@ unsafe extern "system" fn ll_kb_proc(code: i32, wparam: WPARAM, lparam: LPARAM) 
             else if vk == VK_DELETE.0 { LL_DEL.store(true, Relaxed); }
             else if vk == VK_PRIOR.0 { LL_PGU.store(true, Relaxed); }
             else if vk == VK_NEXT.0 { LL_PGD.store(true, Relaxed); }
-        }
-        if block {
-            return LRESULT(1);
+            if block {
+                return LRESULT(1);
+            }
         }
     }
     unsafe { CallNextHookEx(None::<HHOOK>, code, wparam, lparam) }
@@ -240,7 +257,13 @@ fn fmt_axis_bind(b: Option<AxisBind>) -> String {
 
 fn fmt_btn_bind(b: Option<ButtonBind>) -> String {
     match b {
-        Some(btn) => format!("D{} B{}", btn.dev, btn.btn + 1),
+        Some(btn) => match btn.btn {
+            128 => format!("D{} D-Up", btn.dev),
+            129 => format!("D{} D-Right", btn.dev),
+            130 => format!("D{} D-Down", btn.dev),
+            131 => format!("D{} D-Left", btn.dev),
+            _ => format!("D{} B{}", btn.dev, btn.btn + 1),
+        },
         None => "Unbound".to_string(),
     }
 }
@@ -261,6 +284,7 @@ fn learn_target_from_idx(idx: i32) -> Option<LearnTarget> {
         17 => LearnTarget::Lights,
         18 => LearnTarget::Cruise,
         19 => LearnTarget::CenterView,
+        20 => LearnTarget::AutoReverse,
         _ => return None,
     })
 }
@@ -358,6 +382,7 @@ fn clear_binding(c: &mut Config, idx: i32) {
         17 => c.bind_lights = None,
         18 => c.bind_cruise = None,
         19 => c.bind_center_view = None,
+        20 => c.bind_auto_reverse = None,
         _ => {}
     }
 }
@@ -455,6 +480,15 @@ fn build_items(page: Page, cfg: &Config) -> Vec<MenuItem> {
                     kind: RowKind::Value {
                         text: format!("{:.0}%", cfg.damper * 100.0),
                         frac: cfg.damper.clamp(0.0, 1.0),
+                    },
+                },
+                MenuItem {
+                    id: 24,
+                    label: "FFB Smoothing",
+                    desc: "Low-pass filter to eliminate high-frequency jitter on Direct Drive wheels (0% - 95%).",
+                    kind: RowKind::Value {
+                        text: format!("{:.0}%", cfg.ffb_smoothing * 100.0),
+                        frac: (cfg.ffb_smoothing / 0.95).clamp(0.0, 1.0),
                     },
                 },
                 MenuItem {
@@ -590,6 +624,18 @@ fn build_items(page: Page, cfg: &Config) -> Vec<MenuItem> {
                     frac: ((cfg.clutch_bite - 0.40) / 0.52).clamp(0.0, 1.0),
                 },
             },
+            MenuItem {
+                id: 36,
+                label: "Manual Ignition Only",
+                desc: "Disable gas/brake auto-start when engine is off (requires Engine Start/Stop binding).",
+                kind: RowKind::Toggle(cfg.manual_ignition_only),
+            },
+            MenuItem {
+                id: 37,
+                label: "Keep Engine On Exit",
+                desc: "Leave the vehicle running on exit unless you shut it off with Engine Start/Stop first.",
+                kind: RowKind::Toggle(cfg.keep_engine_on_exit),
+            },
         ],
         Page::CameraHud => vec![
             MenuItem {
@@ -618,10 +664,10 @@ fn build_items(page: Page, cfg: &Config) -> Vec<MenuItem> {
             MenuItem {
                 id: 42,
                 label: "Drift Apex Look",
-                desc: "How strongly Drift Apex mode looks toward the corner/drift direction.",
+                desc: "How strongly Drift Apex mode looks toward the corner/drift direction (0 - 40 deg).",
                 kind: RowKind::Value {
-                    text: format!("{:.0}%", cfg.cam_apex * 100.0),
-                    frac: (cfg.cam_apex / 1.5).clamp(0.0, 1.0),
+                    text: format!("{:.0} deg", cfg.cam_apex),
+                    frac: (cfg.cam_apex / 40.0).clamp(0.0, 1.0),
                 },
             },
             MenuItem {
@@ -713,6 +759,28 @@ fn build_items(page: Page, cfg: &Config) -> Vec<MenuItem> {
                     frac: ((camera::current_base_fov() - 0.60) / 1.0).clamp(0.0, 1.0),
                 },
             },
+            MenuItem {
+                id: 70,
+                label: "SimHub UDP Telemetry",
+                desc: "Stream live Forza Horizon 5 UDP telemetry to SimHub (Wind, Bass Shakers, Dashes).",
+                kind: RowKind::Toggle(cfg.simhub_enabled),
+            },
+            MenuItem {
+                id: 71,
+                label: "SimHub UDP Port",
+                desc: "Target UDP port for SimHub (L/R cycles 9999/20777/5300/5555/4444; Del resets to 9999).",
+                kind: RowKind::Value {
+                    text: format!("{}", if cfg.simhub_port == 0 { 9999 } else { cfg.simhub_port }),
+                    frac: match cfg.simhub_port {
+                        0 | 9999 => 0.0,
+                        20777 => 0.25,
+                        5300 => 0.5,
+                        5555 => 0.75,
+                        4444 => 1.0,
+                        _ => 0.5,
+                    },
+                },
+            },
         ],
         Page::Bindings => {
             let wiz = WIZARD_STEP.load(Relaxed);
@@ -721,13 +789,27 @@ fn build_items(page: Page, cfg: &Config) -> Vec<MenuItem> {
             } else {
                 "Shifter Wizard (R -> 1..6)"
             };
-            let mut v = vec![MenuItem {
-                id: 50,
-                label: wiz_label,
-                desc: "Step-by-step binding for Reverse and Gears 1 through 6. Press Enter to start.",
-                kind: RowKind::Action,
-            }];
-            let defs: [(i32, &'static str, &'static str, String); 20] = [
+            let mut v = vec![
+                MenuItem {
+                    id: 50,
+                    label: wiz_label,
+                    desc: "Step-by-step binding for Reverse and Gears 1 through 6. Press Enter to start.",
+                    kind: RowKind::Action,
+                },
+                MenuItem {
+                    id: 51,
+                    label: "Rescan Devices",
+                    desc: "Re-scan USB DirectInput devices if you plugged in your wheel or pedals mid-game.",
+                    kind: RowKind::Action,
+                },
+                MenuItem {
+                    id: 52,
+                    label: "Clear All Bindings",
+                    desc: "Reset every wheel, pedal, button, and H-shifter binding back to Unbound.",
+                    kind: RowKind::Action,
+                },
+            ];
+            let defs: [(i32, &'static str, &'static str, String); 21] = [
                 (0, "Steer Axis", "Turn your wheel left/right after pressing Enter.", fmt_axis_bind(cfg.bind_steer)),
                 (1, "Throttle Pedal", "Press your gas pedal after pressing Enter.", fmt_axis_bind(cfg.bind_gas)),
                 (2, "Brake Pedal", "Press your brake pedal after pressing Enter.", fmt_axis_bind(cfg.bind_brake)),
@@ -743,11 +825,12 @@ fn build_items(page: Page, cfg: &Config) -> Vec<MenuItem> {
                 (12, "H-Gear: 4th", "Slot shifter into 4th gear (Del to clear).", fmt_btn_bind(cfg.bind_gears[4])),
                 (13, "H-Gear: 5th", "Slot shifter into 5th gear (Del to clear).", fmt_btn_bind(cfg.bind_gears[5])),
                 (14, "H-Gear: 6th", "Slot shifter into 6th gear (Del to clear).", fmt_btn_bind(cfg.bind_gears[6])),
-                (15, "Starter / Ignition", "Optional starter button to crank engine after stall (Del = auto-crank).", fmt_btn_bind(cfg.bind_starter)),
+                (15, "Engine Start / Stop", "Press button to toggle engine ON/OFF (and crank after stall).", fmt_btn_bind(cfg.bind_starter)),
                 (16, "Horn", "Hold button to sound horn (E).", fmt_btn_bind(cfg.bind_horn)),
                 (17, "Headlights", "Press button to toggle headlights (H).", fmt_btn_bind(cfg.bind_lights)),
                 (18, "Cruise Control", "Press button to toggle Cruise Control at current speed.", fmt_btn_bind(cfg.bind_cruise)),
                 (19, "Center View", "Press button to recenter camera straight ahead.", fmt_btn_bind(cfg.bind_center_view)),
+                (20, "Auto Reverse Toggle", "In Automatic mode, toggles D/R when stopped (disables brake-to-reverse).", fmt_btn_bind(cfg.bind_auto_reverse)),
             ];
             for (idx, lbl, desc, txt) in defs {
                 v.push(MenuItem {
@@ -898,8 +981,9 @@ fn activate_item(item: &MenuItem, lr: i32, enter: bool, del: bool) {
                 def.bind_lights = cur.bind_lights;
                 def.bind_cruise = cur.bind_cruise;
                 def.bind_center_view = cur.bind_center_view;
+                def.bind_auto_reverse = cur.bind_auto_reverse;
                 def.bind_gears = cur.bind_gears;
-                def.veh_cams = cur.veh_cams;
+                def.veh_cams = cur.veh_cams.clone();
                 update_config(|c| *c = def);
                 save_config(&get_config());
                 SAVED_FLASH.store(24, Relaxed);
@@ -912,6 +996,7 @@ fn activate_item(item: &MenuItem, lr: i32, enter: bool, del: bool) {
         11 => if lr != 0 { update_config(|c| c.ffb_gain = (c.ffb_gain + lr as f32 * 0.05).clamp(0.0, 2.0)); }
         12 => if lr != 0 { update_config(|c| c.sat_gain = (c.sat_gain + lr as f32 * 0.05).clamp(0.0, 2.0)); }
         13 => if lr != 0 { update_config(|c| c.damper = (c.damper + lr as f32 * 0.02).clamp(0.0, 1.0)); }
+        24 => if lr != 0 { update_config(|c| c.ffb_smoothing = (c.ffb_smoothing + lr as f32 * 0.05).clamp(0.0, 0.95)); }
         14 => if lr != 0 { update_config(|c| c.min_force = (c.min_force + lr as f32 * 0.01).clamp(0.0, 0.25)); }
         15 => if lr != 0 { update_config(|c| c.road_gain = (c.road_gain + lr as f32 * 0.05).clamp(0.0, 2.0)); }
         16 => if lr != 0 { update_config(|c| c.vibe_gain = (c.vibe_gain + lr as f32 * 0.05).clamp(0.0, 2.0)); }
@@ -942,6 +1027,8 @@ fn activate_item(item: &MenuItem, lr: i32, enter: bool, del: bool) {
         33 => if enter || lr != 0 { update_config(|c| c.pedals_as_keys = !c.pedals_as_keys); }
         34 => if lr != 0 { update_config(|c| c.pedal_deadzone = (c.pedal_deadzone + lr as f32 * 0.01).clamp(0.0, 0.15)); }
         35 => if lr != 0 { update_config(|c| c.clutch_bite = (c.clutch_bite + lr as f32 * 0.02).clamp(0.40, 0.92)); }
+        36 => if enter || lr != 0 { update_config(|c| c.manual_ignition_only = !c.manual_ignition_only); }
+        37 => if enter || lr != 0 { update_config(|c| c.keep_engine_on_exit = !c.keep_engine_on_exit); }
         40 => {
             if enter || lr != 0 {
                 let d = if lr < 0 { -1 } else { 1 };
@@ -960,7 +1047,7 @@ fn activate_item(item: &MenuItem, lr: i32, enter: bool, del: bool) {
             }
         }
         41 => if lr != 0 { update_config(|c| c.cam_follow = (c.cam_follow + lr as f32 * 0.05).clamp(0.1, 2.0)); }
-        42 => if lr != 0 { update_config(|c| c.cam_apex = (c.cam_apex + lr as f32 * 0.05).clamp(0.0, 1.5)); }
+        42 => if lr != 0 { update_config(|c| c.cam_apex = (c.cam_apex + lr as f32 * 1.0).clamp(0.0, 40.0)); }
         43 => if enter || lr != 0 { update_config(|c| c.hud_enabled = !c.hud_enabled); }
         44 => if enter || lr != 0 { update_config(|c| c.hud_mph = !c.hud_mph); }
         45 => if enter || lr != 0 { update_config(|c| c.hud_telemetry = !c.hud_telemetry); }
@@ -994,6 +1081,21 @@ fn activate_item(item: &MenuItem, lr: i32, enter: bool, del: bool) {
                 camera::adjust_current_fov(lr as f32 * 0.02);
             }
         }
+        70 => if enter || lr != 0 { update_config(|c| c.simhub_enabled = !c.simhub_enabled); }
+        71 => {
+            if del {
+                update_config(|c| c.simhub_port = 9999);
+            } else if enter || lr != 0 {
+                const PORTS: [u16; 5] = [9999, 20777, 5300, 5555, 4444];
+                let d: isize = if lr < 0 { -1 } else { 1 };
+                update_config(|c| {
+                    let cur = if c.simhub_port == 0 { 9999 } else { c.simhub_port };
+                    let idx = PORTS.iter().position(|&p| p == cur).unwrap_or(0) as isize;
+                    let next = (idx + d).rem_euclid(PORTS.len() as isize) as usize;
+                    c.simhub_port = PORTS[next];
+                });
+            }
+        }
         50 => {
             if enter {
                 if WIZARD_STEP.load(Relaxed) >= 0 {
@@ -1001,6 +1103,22 @@ fn activate_item(item: &MenuItem, lr: i32, enter: bool, del: bool) {
                 } else {
                     start_shifter_wizard();
                 }
+            }
+        }
+        51 => {
+            if enter {
+                RESCAN_REQ.store(true, Relaxed);
+            }
+        }
+        52 => {
+            if enter {
+                update_config(|c| {
+                    for idx in 0..=20 {
+                        clear_binding(c, idx);
+                    }
+                });
+                save_config(&get_config());
+                SAVED_FLASH.store(24, Relaxed);
             }
         }
         60 => if lr != 0 { update_config(|c| c.drift_assist = (c.drift_assist + lr as f32 * 0.05).clamp(0.0, 1.0)); }
@@ -1029,7 +1147,7 @@ fn activate_item(item: &MenuItem, lr: i32, enter: bool, del: bool) {
                 c.speed_limiter_kmh = if next < 30.0 { 0.0 } else { next.clamp(30.0, 220.0) };
             });
         }
-        100..=119 => {
+        100..=120 => {
             let bind_idx = item.id - 100;
             if del {
                 update_config(|c| clear_binding(c, bind_idx));
@@ -1048,6 +1166,7 @@ fn set_item_frac(item_id: i32, frac: f32) {
         11 => update_config(|c| c.ffb_gain = (t * 2.0 * 20.0).round() / 20.0),
         12 => update_config(|c| c.sat_gain = (t * 2.0 * 20.0).round() / 20.0),
         13 => update_config(|c| c.damper = (t * 50.0).round() / 50.0),
+        24 => update_config(|c| c.ffb_smoothing = (t * 0.95 * 20.0).round() / 20.0),
         14 => update_config(|c| c.min_force = (t * 0.25 * 100.0).round() / 100.0),
         15 => update_config(|c| c.road_gain = (t * 2.0 * 20.0).round() / 20.0),
         16 => update_config(|c| c.vibe_gain = (t * 2.0 * 20.0).round() / 20.0),
@@ -1058,7 +1177,7 @@ fn set_item_frac(item_id: i32, frac: f32) {
         34 => update_config(|c| c.pedal_deadzone = (t * 0.15 * 100.0).round() / 100.0),
         35 => update_config(|c| c.clutch_bite = ((0.40 + t * 0.52) * 50.0).round() / 50.0),
         41 => update_config(|c| c.cam_follow = ((0.1 + t * 1.9) * 20.0).round() / 20.0),
-        42 => update_config(|c| c.cam_apex = (t * 1.5 * 20.0).round() / 20.0),
+        42 => update_config(|c| c.cam_apex = (t * 40.0).round()),
         46 => {
             let next = ((-0.20 + t * 0.40) * 50.0).round() / 50.0;
             if camera::current_vehicle_model() != 0 {
@@ -1221,7 +1340,7 @@ fn draw_menu(hdc: HDC) {
         let old = SelectObject(hdc, f_title.into());
         draw_text(hdc, 16, 12, "WHEELFFB", C_TXT);
         SelectObject(hdc, f_sm.into());
-        draw_text(hdc, 18, 46, "SIMULATION & DRIVETRAIN  v2.4", C_ACCENT);
+        draw_text(hdc, 18, 46, "SIMULATION & DRIVETRAIN  v2.11", C_ACCENT);
 
         let gear = SHOWN_GEAR.load(Relaxed);
         let g_str = match gear {
@@ -1232,6 +1351,8 @@ fn draw_menu(hdc: HDC) {
         };
         let badge = if is_stalled() {
             ("STALLED", C_RED)
+        } else if is_manually_off() {
+            ("ENG OFF", C_MUTED)
         } else if is_grinding() {
             ("GRIND", C_ACCENT)
         } else if is_hooked() {
@@ -1364,7 +1485,7 @@ fn draw_menu(hdc: HDC) {
         let unit = if cfg.hud_mph { "MPH" } else { "KM/H" };
 
         SelectObject(hdc, f_sm.into());
-        let dev0 = DEV_NAMES.get().and_then(|g| g.first().cloned()).unwrap_or_default();
+        let dev0 = DEV_NAMES.lock().ok().and_then(|g| g.first().cloned()).unwrap_or_default();
         let dev_lbl = if dev0.is_empty() { "No Wheel Detected" } else { dev0.as_str() };
         draw_text(hdc, 12, FOOT_Y + 8, dev_lbl, C_MUTED);
         draw_text_right(hdc, WIN_W - 12, FOOT_Y + 8, &format!("{spd:.0} {unit}  |  Cam: {}", if camera::is_hooked() { "OK" } else { "--" }), C_TXT, 7);
@@ -1498,10 +1619,7 @@ pub fn run_menu_thread(stop: &'static AtomicBool) {
         return;
     };
 
-    let kb_hook = unsafe {
-        SetWindowsHookExW(WH_KEYBOARD_LL, Some(ll_kb_proc), Some(HINSTANCE(hinst.0)), 0)
-    };
-    let has_ll = kb_hook.is_ok();
+    let mut kb_hook: Option<HHOOK> = None;
 
     let mut prev_f8 = false;
     let mut prev_up = false;
@@ -1520,7 +1638,7 @@ pub fn run_menu_thread(stop: &'static AtomicBool) {
 
     while !stop.load(Relaxed) {
         let down = |vk: u16| -> bool { unsafe { (GetAsyncKeyState(vk as i32) as u16 & 0x8000) != 0 } };
-        let f8 = down(VK_F8.0);
+        let f8 = is_our_process_foreground() && down(VK_F8.0);
         if f8 && !prev_f8 {
             let now_open = !MENU_OPEN.load(Relaxed);
             MENU_OPEN.store(now_open, Relaxed);
@@ -1534,6 +1652,15 @@ pub fn run_menu_thread(stop: &'static AtomicBool) {
                     for f in [&LL_UP, &LL_DN, &LL_LT, &LL_RT, &LL_ENT, &LL_BKS, &LL_DEL, &LL_PGU, &LL_PGD] {
                         f.store(false, Relaxed);
                     }
+                    if kb_hook.is_none() {
+                        kb_hook = SetWindowsHookExW(
+                            WH_KEYBOARD_LL,
+                            Some(ll_kb_proc),
+                            Some(HINSTANCE(hinst.0)),
+                            0,
+                        )
+                        .ok();
+                    }
                     let fg = GetForegroundWindow();
                     if fg != hwnd && !fg.0.is_null() {
                         prev_fg = Some(fg);
@@ -1542,6 +1669,9 @@ pub fn run_menu_thread(stop: &'static AtomicBool) {
                     let _ = SetForegroundWindow(hwnd);
                     let _ = InvalidateRect(Some(hwnd), None, false);
                 } else {
+                    if let Some(hh) = kb_hook.take() {
+                        let _ = UnhookWindowsHookEx(hh);
+                    }
                     let _ = ShowWindow(hwnd, SW_HIDE);
                     cancel_learn();
                     if let Some(fg) = prev_fg.take() {
@@ -1552,6 +1682,7 @@ pub fn run_menu_thread(stop: &'static AtomicBool) {
             was_open = open;
         }
 
+        let has_ll = kb_hook.is_some();
         if open {
             let up = down(VK_UP.0);
             let dn = down(VK_DOWN.0);
@@ -1628,9 +1759,10 @@ pub fn run_menu_thread(stop: &'static AtomicBool) {
                 DispatchMessageW(&msg);
             }
         }
+        crate::config::flush_dirty_config();
         std::thread::sleep(Duration::from_millis(16));
     }
-    if let Ok(hh) = kb_hook {
+    if let Some(hh) = kb_hook.take() {
         unsafe { let _ = UnhookWindowsHookEx(hh); }
     }
 }
